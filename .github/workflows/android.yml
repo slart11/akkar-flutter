@@ -1,0 +1,66 @@
+name: Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install Flutter 3.50.4
+        run: |
+          git clone --quiet --depth=1 --branch 3.50.4 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          test "$(git -C "$RUNNER_TEMP/flutter" rev-parse HEAD)" = fd84ba6db81a704a5cc59ea539c3ecc244c930b3
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+          chmod +x android/gradlew
+          echo "CODE=$((46+GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - name: Build local reader and check privacy
+        run: |
+          cd web
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          node privacy.cjs
+      - name: Build ARM64
+        run: |
+          flutter config --no-analytics
+          flutter pub get
+          flutter build apk --release --target-platform android-arm64 --build-name="2.0.0-v$CODE" --build-number="$CODE"
+          cp build/app/outputs/flutter-apk/app-release.apk unsigned.apk
+      - name: Sign and verify
+        env:
+          SIGNING_KEY: ${{ secrets.AKKAR_ANDROID_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.AKKAR_ANDROID_PASSWORD }}
+        run: |
+          set -eu
+          test -n "$SIGNING_KEY" || { echo 'Missing signing key'; exit 1; }
+          umask 077
+          store="$RUNNER_TEMP/akkar.jks"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 -d > "$store"
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          "$tools/apksigner" sign --ks "$store" --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out Akkar-Flutter.apk unsigned.apk
+          "$tools/apksigner" verify --print-certs Akkar-Flutter.apk
+          "$tools/aapt" dump badging Akkar-Flutter.apk | grep -F "versionCode='$CODE'"
+          sha256sum Akkar-Flutter.apk > SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$CODE" Akkar-Flutter.apk SHA256SUMS --target "$GITHUB_SHA" --title "Akkar Flutter v$CODE" --generate-notes
+
