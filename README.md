@@ -16,3 +16,9 @@ Bruk Flutter 3.50.4, JDK 21 og Android SDK 36. Kjør `npm ci`, `npm run build` o
 
 Endringer på main bygger en ny APK i GitHub Actions. Utgivelsesnummeret er 46 pluss kjøringsnummeret. Signeringsfilen og passordet ligger utenfor kildekoden i Actions-hemmelighetene AKKAR_ANDROID_KEY og AKKAR_ANDROID_PASSWORD. Signering skjer etter kompilering. Oppdateringer må ha samme sertifikat og høyere versjonskode.
 
+
+## Import fra Android
+
+Velg **Importer OPML** på startsiden eller i sidemenyen for å velge én fil uten ekstra lagringstilgang. Du kan også dele en OPML-fil med Akkar fra en filbehandler.
+
+**Finn OPML på telefonen** søker lokalt etter filnavn som slutter på .opml. På Android 11 og nyere er det valgfritt å gi tilgang til alle filer. Android gir da både lese- og skrivetilgang til delt lagring. Søket leser filnavn og datoer og åpner kun filen du velger. Du kan trekke tilbake tillatelsen i Android-innstillingene etter import. Private appmapper er ikke inkludert. Velg **Velg mappe** i dialogen for et avgrenset søk uten bred tilgang. På eldre Android-versjoner åpnes mappevelgeren direkte.

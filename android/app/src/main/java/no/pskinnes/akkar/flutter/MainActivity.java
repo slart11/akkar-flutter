@@ -59,7 +59,7 @@ public final class MainActivity extends FlutterActivity {
     final int generation=++importGeneration;
     incoming=null;
     new Thread(()->{
-      try(InputStream in=getContentResolver().openInputStream(source);
+      try(InputStream in="file".equals(source.getScheme()) ? new FileInputStream(source.getPath()) : getContentResolver().openInputStream(source);
           ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
         if(in==null)throw new IOException();
         byte[] block=new byte[16384];int n;
@@ -97,6 +97,46 @@ public final class MainActivity extends FlutterActivity {
     OpmlMatch(Uri source,String name,String folder,long modified) {
       this.source=source;this.name=name;this.folder=folder;this.modified=modified;
     }
+  }
+  private static final int ACCESS=83;
+  private void askForScan(){
+    if(android.os.Build.VERSION.SDK_INT<30){chooseFolder();return;}
+    if(android.os.Environment.isExternalStorageManager()){scanPhone();return;}
+    new android.app.AlertDialog.Builder(this)
+      .setTitle("Finn OPML på telefonen")
+      .setMessage("For å søke i delt lagring, inkludert Nedlastinger, krever Android lese- og skrivetilgang til alle filer. Akkar søker lokalt etter filnavn og leser bare OPML-filen du velger. Du kan slå av tilgangen etterpå i Android-innstillingene.")
+      .setPositiveButton("Åpne innstillinger",(d,w)->{
+        try{startActivityForResult(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+getPackageName())),ACCESS);}
+        catch(Exception e){chooseFolder();}
+      }).setNeutralButton("Velg mappe",(d,w)->chooseFolder())
+      .setNegativeButton("Avbryt",null).show();
+  }
+  private void scanPhone(){
+    if(android.os.Build.VERSION.SDK_INT<30 || !android.os.Environment.isExternalStorageManager())return;
+    android.os.storage.StorageManager storage=getSystemService(android.os.storage.StorageManager.class);
+    startSearch((matches,cancel)->{
+      for(android.os.storage.StorageVolume volume:storage.getStorageVolumes()){
+        File root=volume.getDirectory();
+        if(root==null)continue;
+        java.util.ArrayDeque<File> dirs=new java.util.ArrayDeque<>();
+        dirs.add(root);
+        while(!dirs.isEmpty()&&!cancel.get()){
+          File dir=dirs.removeFirst();
+          File[] items=dir.listFiles();
+          if(items==null)continue;
+          for(File item:items){
+            if(cancel.get())return;
+            if(java.nio.file.Files.isSymbolicLink(item.toPath()))continue;
+            if(item.isDirectory()){
+              if(dir.getName().equals("Android") && (item.getName().equals("data")||item.getName().equals("obb")))continue;
+              dirs.add(item);
+            } else if(item.getName().toLowerCase(java.util.Locale.ROOT).endsWith(".opml")&&item.isFile()&&item.canRead()){
+              matches.add(new OpmlMatch(Uri.fromFile(item),item.getName(),dir.getName(),item.lastModified()));
+            }
+          }
+        }
+      }
+    });
   }
   private void chooseFolder(){
     try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
@@ -253,7 +293,7 @@ public final class MainActivity extends FlutterActivity {
             JSONObject obj=new JSONObject(value);
             String action=obj.getString("action");
             String data=obj.getString("data");
-            if("scan".equals(action))web.post(()->chooseFolder());
+            if("scan".equals(action))web.post(()->askForScan());
             else if("check".equals(action))updates.check(true);
             else if("open".equals(action))external(Uri.parse(data));
             else if("share".equals(action)){
@@ -276,6 +316,10 @@ public final class MainActivity extends FlutterActivity {
   }
   @Override protected void onActivityResult(int code,int result,Intent intent){
     super.onActivityResult(code,result,intent);
+    if(code==ACCESS){
+      if(android.os.Build.VERSION.SDK_INT>=30 && android.os.Environment.isExternalStorageManager())scanPhone();
+      else toast("Velg Importer OPML for å åpne én fil.");
+    }
     if(code==84 && result==Activity.RESULT_OK && intent!=null && intent.getData()!=null)scanFolder(intent.getData());
     if(code==81 && picker!=null){
       picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,intent));picker=null;

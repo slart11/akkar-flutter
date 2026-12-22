@@ -2324,7 +2324,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
             const opmlPicker=useRef(null);
             const scanButton=<button type="button" className="w-full py-2 rounded-lg mt-2 bg-brand-600 text-white text-sm font-semibold flex items-center justify-center gap-2" onClick={()=>{setIsMenuOpen(false);nativeAction('scan','');}}>
-                <i data-lucide="search" className="w-4 h-4"></i>Finn OPML i mappe
+                <i data-lucide="search" className="w-4 h-4"></i>Finn OPML på telefonen
             </button>;
             const refreshAfterImport=useRef(false);
             useEffect(()=>{
