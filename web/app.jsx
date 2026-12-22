@@ -2180,6 +2180,173 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 setTimeout(() => setToastMessage(null), 3500);
             };
 
+            const importOPML = async (file, external=false) => {
+                if (!file) return;
+
+                try {
+                    if(file.size>2097152)throw Error('size');
+                    const text = await file.text();
+                    if (/<!DOCTYPE[^>]*\[|<!ENTITY/i.test(text)) throw Error('entities');
+                    const xml = new DOMParser().parseFromString(text, 'text/xml');
+
+                    if (xml.querySelector('parsererror')) {
+                        showToast('Ugyldig OPML-fil');
+                        return;
+                    }
+
+                    const body = xml.querySelector('opml > body');
+                    if (!body) {
+                        showToast('Ingen feeder funnet');
+                        return;
+                    }
+
+                    const existingUrls = new Set(
+                        foldersRef.current.flatMap(folder => folder.feeds || [])
+                            .map(feed => (feed.url || '').trim().toLowerCase())
+                    );
+
+                    let importedCount = 0;
+                    const importedFolders = [];
+                    const looseFeeds = [];
+
+                    const makeFeed = (outline) => {
+                        const url =
+                            outline.getAttribute('xmlUrl') ||
+                            outline.getAttribute('xmlurl') ||
+                            outline.getAttribute('url');
+
+                        if (!url) return null;
+                        try {
+                            const parsed = new URL(url);
+                            if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password) return null;
+                        } catch {return null;}
+
+                        const normalizedUrl = url.trim().toLowerCase();
+                        if (!normalizedUrl || existingUrls.has(normalizedUrl)) return null;
+
+                        existingUrls.add(normalizedUrl);
+                        importedCount += 1;
+
+                        const importedType = outline.getAttribute('akkarType') || 'rss';
+
+                        return {
+                            id: `opml-feed-${Date.now()}-${importedCount}-${Math.random().toString(36).slice(2, 7)}`,
+                            title:
+                                outline.getAttribute('text') ||
+                                outline.getAttribute('title') ||
+                                url,
+                            url: url.trim(),
+                            type: importedType,
+                            sourceUrl: outline.getAttribute('sourceUrl') || '',
+                            icon: importedType === 'bluesky' ? 'message-circle' : 'rss'
+                        };
+                    };
+
+                    // Toppnivå-outline med under-outline behandles som mapper.
+                    Array.from(body.children).forEach((outline, folderIndex) => {
+                        if (outline.tagName?.toLowerCase() !== 'outline') return;
+
+                        const childOutlines = Array.from(outline.children).filter(
+                            child => child.tagName?.toLowerCase() === 'outline'
+                        );
+
+                        if (childOutlines.length > 0) {
+                            const feeds = [];
+
+                            childOutlines.forEach(child => {
+                                const feed = makeFeed(child);
+                                if (feed) feeds.push(feed);
+                            });
+
+                            if (feeds.length > 0) {
+                                importedFolders.push({
+                                    id: `opml-folder-${Date.now()}-${folderIndex}-${Math.random().toString(36).slice(2, 7)}`,
+                                    name:
+                                        outline.getAttribute('text') ||
+                                        outline.getAttribute('title') ||
+                                        'Importert',
+                                    feeds
+                                });
+                            }
+                        } else {
+                            const feed = makeFeed(outline);
+                            if (feed) looseFeeds.push(feed);
+                        }
+                    });
+
+                    if (importedCount === 0) {
+                        showToast('Ingen nye kilder i filen');
+                        return;
+                    }
+
+                    if(external && !window.confirm('Vil du importere '+importedCount+' nye '+(importedCount===1?'kilde':'kilder')+' i Akkar?'))return;
+                    setFolders(prev => {
+                        let next = [...prev];
+                        for(const group of importedFolders){
+                            const i=next.findIndex(f=>f.id!==UNGROUPED_FOLDER_ID && f.name===group.name);
+                            if(i<0)next.push(group);
+                            else next[i]={...next[i],feeds:[...(next[i].feeds||[]),...group.feeds]};
+                        }
+
+                        if (looseFeeds.length > 0) {
+                            const ungroupedIndex = next.findIndex(folder => folder.id === UNGROUPED_FOLDER_ID);
+
+                            if (ungroupedIndex >= 0) {
+                                next = next.map((folder, index) =>
+                                    index === ungroupedIndex
+                                        ? { ...folder, feeds: [...(folder.feeds || []), ...looseFeeds] }
+                                        : folder
+                                );
+                            } else {
+                                next.push({
+                                    id: UNGROUPED_FOLDER_ID,
+                                    name: 'Uten mappe',
+                                    feeds: looseFeeds
+                                });
+                            }
+                        }
+
+                        return next;
+                    });
+                    setIsMenuOpen(false);
+                    setIsAddFeedOpen(false);
+                    setShowReadLaterOnly(false);
+                    setIsAppSettingsOpen(false);
+                    const first=looseFeeds[0]||importedFolders[0]?.feeds[0];
+                    if(!activeFilter.id && first)setActiveFilter({type:'feed',id:first.id,name:first.title});
+                    refreshAfterImport.current=true;
+                    showToast(importedCount===1?'1 kilde importert':importedCount+' kilder importert');
+                } catch (error) {
+                    console.error('OPML-import feilet:', error);
+                    showToast('Velg en gyldig OPML-fil på maks 2 MB');
+                }
+            };
+
+            const opmlPicker=useRef(null);
+            const scanButton=<button type="button" className="w-full py-2 rounded-lg mt-2 bg-brand-600 text-white text-sm font-semibold flex items-center justify-center gap-2" onClick={()=>{setIsMenuOpen(false);nativeAction('scan','');}}>
+                <i data-lucide="search" className="w-4 h-4"></i>Finn OPML i mappe
+            </button>;
+            const refreshAfterImport=useRef(false);
+            useEffect(()=>{
+                if(!refreshAfterImport.current)return;
+                const run=()=>{
+                    if(refreshInFlight.current)return;
+                    clearInterval(timer);
+                    refreshAfterImport.current=false;
+                    refreshAllFeeds(true,true);
+                };
+                const timer=setInterval(run,400);
+                run();
+                return ()=>clearInterval(timer);
+            },[folders]);
+            useEffect(()=>{
+                window.akkarReceiveOpml=encoded=>{
+                    const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+                    importOPML(new Blob([bytes]),true);
+                };
+                return ()=>{delete window.akkarReceiveOpml;};
+            });
+
             const mergeAndPruneArticles = (existingArticles, incomingArticles) => {
                 const existingMap = new Map();
                 existingArticles.forEach(article => {
@@ -5618,7 +5785,9 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 !articles.some(article => article.feedId === activeFilter.id) &&
                 !pendingArticles.some(article => article.feedId === activeFilter.id);
 
+            const noSubscriptions=!folders.some(f=>f.feeds?.length);
             const emptyStateInfo = (() => {
+                if(noSubscriptions)return {title:'Importer abonnementer',detail:'Velg en OPML-fil for å legge til kildene dine.'};
                 if (!activeFilter.id) return {title:'Velg en strøm', detail:'Velg en feed eller mappe i menyen.'};
                 const feedIds = activeFilter.type === 'folder'
                     ? new Set((folders.find(f => f.id === activeFilter.id)?.feeds || []).map(f => f.id))
@@ -5727,6 +5896,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             </div>
                         </div>
 
+                        <div className="px-4 pt-3">
+                            <button type="button" className="w-full py-2 rounded-lg border border-brand-200 dark:border-darkborder bg-white dark:bg-darkcard text-sm text-brand-700 dark:text-accent-300 font-semibold flex items-center justify-center gap-2" onClick={()=>{if(mobile)setIsMenuOpen(false);opmlPicker.current?.click();}}>
+                                <i data-lucide="file-up" className="w-5 h-5"></i>Importer OPML
+                            </button>{scanButton}
+                        </div>
                         <div className="px-4 pt-4 pb-2 flex items-center justify-between gap-2">
                             <div className="min-w-0">
                                 <div className="text-xs font-bold uppercase tracking-wider text-brand-700/70 dark:text-brand-200/70">
@@ -5908,6 +6082,9 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 onTouchEnd={handlePullEnd}
                                 onTouchCancel={handlePullEnd}
                             >
+                                <input ref={opmlPicker} type="file" hidden accept=".opml,.xml,text/xml,application/xml,text/x-opml,application/opml+xml" onChange={e=>{
+                                    const file=e.target.files?.[0];e.target.value='';if(file)importOPML(file);
+                                }}/>
                                 {toastMessage && (
                                     <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[100] w-max max-w-[calc(100%-2rem)] px-3 py-1.5 rounded-lg bg-darksidebar/95 text-white border border-darkborder shadow-xl text-xs font-medium pointer-events-none">
                                         <span className="whitespace-nowrap">{toastMessage}</span>
@@ -6270,7 +6447,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                 </p>
                                                 <p className="text-sm text-white/85 mt-1">{emptyStateInfo.detail}</p>
 
-                                                {activeFeedIsEmpty && (
+                                                {noSubscriptions && <button type="button" className="mt-3 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white text-darksidebar text-sm font-bold shadow-lg" onClick={()=>opmlPicker.current?.click()}>
+                                                    <i data-lucide="file-up" className="w-5 h-5"></i>Importer OPML
+                                                </button>}
+                                                {noSubscriptions && scanButton}
+                                                {!noSubscriptions && activeFeedIsEmpty && (
                                                     <button
                                                         type="button"
                                                         onClick={refreshActiveFeed}
@@ -7169,7 +7350,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     )}
 
                     {isAddFeedOpen && (
-                        <AddFeedModal 
+                        <AddFeedModal importOPML={importOPML}
                             folders={folders}
                             setFolders={setFolders}
                             onClose={() => setIsAddFeedOpen(false)}
@@ -9455,7 +9636,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
         }
 
 
-        function AddFeedModal({ folders, setFolders, onClose, showToast }) {
+        function AddFeedModal({ folders, setFolders, onClose, showToast, importOPML }) {
             const [url, setUrl] = useState('');
             const [selectedFolder, setSelectedFolder] = useState('__NONE__');
             const [newFolderName, setNewFolderName] = useState('');
@@ -10140,129 +10321,6 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     });
                 });
 
-            };
-
-            const importOPML = async (file) => {
-                if (!file) return;
-
-                try {
-                    const text = await file.text();
-                    const xml = new DOMParser().parseFromString(text, 'text/xml');
-
-                    if (xml.querySelector('parsererror')) {
-                        showToast('Ugyldig OPML-fil');
-                        return;
-                    }
-
-                    const body = xml.querySelector('opml > body') || xml.querySelector('body');
-                    if (!body) {
-                        showToast('Ingen feeder funnet');
-                        return;
-                    }
-
-                    const existingUrls = new Set(
-                        folders.flatMap(folder => folder.feeds || [])
-                            .map(feed => (feed.url || '').trim().toLowerCase())
-                    );
-
-                    let importedCount = 0;
-                    const importedFolders = [];
-                    const looseFeeds = [];
-
-                    const makeFeed = (outline) => {
-                        const url =
-                            outline.getAttribute('xmlUrl') ||
-                            outline.getAttribute('xmlurl') ||
-                            outline.getAttribute('url');
-
-                        if (!url) return null;
-
-                        const normalizedUrl = url.trim().toLowerCase();
-                        if (!normalizedUrl || existingUrls.has(normalizedUrl)) return null;
-
-                        existingUrls.add(normalizedUrl);
-                        importedCount += 1;
-
-                        const importedType = outline.getAttribute('akkarType') || 'rss';
-
-                        return {
-                            id: `opml-feed-${Date.now()}-${importedCount}-${Math.random().toString(36).slice(2, 7)}`,
-                            title:
-                                outline.getAttribute('text') ||
-                                outline.getAttribute('title') ||
-                                url,
-                            url: url.trim(),
-                            type: importedType,
-                            sourceUrl: outline.getAttribute('sourceUrl') || '',
-                            icon: importedType === 'bluesky' ? 'message-circle' : 'rss'
-                        };
-                    };
-
-                    // Toppnivå-outline med under-outline behandles som mapper.
-                    Array.from(body.children).forEach((outline, folderIndex) => {
-                        if (outline.tagName?.toLowerCase() !== 'outline') return;
-
-                        const childOutlines = Array.from(outline.children).filter(
-                            child => child.tagName?.toLowerCase() === 'outline'
-                        );
-
-                        if (childOutlines.length > 0) {
-                            const feeds = [];
-
-                            childOutlines.forEach(child => {
-                                const feed = makeFeed(child);
-                                if (feed) feeds.push(feed);
-                            });
-
-                            if (feeds.length > 0) {
-                                importedFolders.push({
-                                    id: `opml-folder-${Date.now()}-${folderIndex}-${Math.random().toString(36).slice(2, 7)}`,
-                                    name:
-                                        outline.getAttribute('text') ||
-                                        outline.getAttribute('title') ||
-                                        'Importert',
-                                    feeds
-                                });
-                            }
-                        } else {
-                            const feed = makeFeed(outline);
-                            if (feed) looseFeeds.push(feed);
-                        }
-                    });
-
-                    if (importedCount === 0) {
-                        showToast('Ingen nye feeder');
-                        return;
-                    }
-
-                    setFolders(prev => {
-                        let next = [...prev, ...importedFolders];
-
-                        if (looseFeeds.length > 0) {
-                            const ungroupedIndex = next.findIndex(folder => folder.id === UNGROUPED_FOLDER_ID);
-
-                            if (ungroupedIndex >= 0) {
-                                next = next.map((folder, index) =>
-                                    index === ungroupedIndex
-                                        ? { ...folder, feeds: [...(folder.feeds || []), ...looseFeeds] }
-                                        : folder
-                                );
-                            } else {
-                                next.push({
-                                    id: UNGROUPED_FOLDER_ID,
-                                    name: 'Uten mappe',
-                                    feeds: looseFeeds
-                                });
-                            }
-                        }
-
-                        return next;
-                    });
-                    showToast(`${importedCount} importert`);
-                } catch (error) {
-                    console.error('OPML-import feilet:', error);
-                    showToast('Kunne ikke importere');
-                }
             };
 
             const exportOPML = () => {

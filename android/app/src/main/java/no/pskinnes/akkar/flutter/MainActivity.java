@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.view.View;
 import android.webkit.*;
 import android.widget.Toast;
@@ -27,6 +28,126 @@ public final class MainActivity extends FlutterActivity {
   private WebView active;
   private ValueCallback<Uri[]> picker;
   private String pendingExport;
+  private boolean readerReady;
+  private String incoming;
+  private int importGeneration;
+
+  @Override protected void onCreate(android.os.Bundle state){
+    super.onCreate(state);
+    receive(getIntent());
+  }
+  @Override protected void onNewIntent(Intent intent){
+    super.onNewIntent(intent);
+    receive(intent);
+  }
+  private void receive(Intent intent){
+    if(intent==null || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0)return;
+    Uri uri;
+    if(Intent.ACTION_VIEW.equals(intent.getAction()))uri=intent.getData();
+    else if(Intent.ACTION_SEND.equals(intent.getAction())){
+      Object stream=intent.getParcelableExtra(Intent.EXTRA_STREAM);
+      uri=stream instanceof Uri?(Uri)stream:null;
+      if(uri==null && intent.getClipData()!=null && intent.getClipData().getItemCount()>0)
+        uri=intent.getClipData().getItemAt(0).getUri();
+    }else return;
+    setIntent(new Intent(Intent.ACTION_MAIN));
+    if(uri==null || !"content".equals(uri.getScheme()) || uri.getAuthority()==null ||
+        uri.getAuthority().startsWith(getPackageName())){toast("Velg en OPML-fil i Akkar");return;}
+    openImport(uri);
+  }
+  private void openImport(Uri source){
+    final int generation=++importGeneration;
+    incoming=null;
+    new Thread(()->{
+      try(InputStream in=getContentResolver().openInputStream(source);
+          ByteArrayOutputStream buffer=new ByteArrayOutputStream()){
+        if(in==null)throw new IOException();
+        byte[] block=new byte[16384];int n;
+        while((n=in.read(block))!=-1){
+          if(buffer.size()+n>2097152)throw new IOException();
+          buffer.write(block,0,n);
+        }
+        String encoded=android.util.Base64.encodeToString(buffer.toByteArray(),android.util.Base64.NO_WRAP);
+        runOnUiThread(()->{
+          if(generation!=importGeneration || isDestroyed())return;
+          incoming=encoded;deliverImport();
+        });
+      }catch(Exception e){runOnUiThread(()->toast("Velg en lesbar OPML-fil på maks 2 MB"));}
+    },"AkkarImport").start();
+  }
+  private void showMatches(java.util.List<OpmlMatch> files) {
+    if(isFinishing()||isDestroyed())return;
+    if(files.isEmpty()){toast("Fant ingen OPML-filer");return;}
+    files.sort((a,b)->Long.compare(b.modified,a.modified));
+    String[] labels=new String[files.size()];
+    for(int i=0;i<files.size();i++){
+      OpmlMatch item=files.get(i);
+      labels[i]=item.name+"\n"+item.folder+(item.modified>0?" · "+android.text.format.DateFormat.getDateFormat(this).format(new java.util.Date(item.modified)):"");
+    }
+    new android.app.AlertDialog.Builder(this).setTitle("Velg OPML-fil ("+files.size()+")")
+      .setItems(labels,(d,i)->{
+        OpmlMatch selected=files.get(i);
+        openImport(selected.source);
+      }).setNegativeButton("Avbryt",null).show();
+  }
+  private static final class OpmlMatch {
+    final Uri source;
+    final String name,folder;
+    final long modified;
+    OpmlMatch(Uri source,String name,String folder,long modified) {
+      this.source=source;this.name=name;this.folder=folder;this.modified=modified;
+    }
+  }
+  private void chooseFolder(){
+    try{startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),84);}
+    catch(Exception e){toast("Kunne ikke åpne mappevelgeren");}
+  }
+  private interface Search {
+    void run(java.util.List<OpmlMatch> matches,java.util.concurrent.atomic.AtomicBoolean cancel);
+  }
+  private void startSearch(Search search){
+    java.util.concurrent.atomic.AtomicBoolean cancel=new java.util.concurrent.atomic.AtomicBoolean();
+    android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
+      .setMessage("Søker etter OPML-filer …")
+      .setNegativeButton("Avbryt",(d,w)->cancel.set(true))
+      .setOnCancelListener(d->cancel.set(true)).show();
+    new Thread(()->{
+      java.util.List<OpmlMatch> matches=new java.util.ArrayList<>();
+      try{search.run(matches,cancel);}catch(Exception e){
+        runOnUiThread(()->{if(!isDestroyed()&&!cancel.get()){dialog.dismiss();toast("Kunne ikke lese mappen");}});return;
+      }
+      runOnUiThread(()->{if(!isDestroyed()&&!cancel.get()){dialog.dismiss();showMatches(matches);}});
+    },"AkkarFileSearch").start();
+  }
+  private void scanFolder(Uri tree){
+    startSearch((matches,cancel)->{
+      java.util.ArrayDeque<String[]> queue=new java.util.ArrayDeque<>();
+      java.util.HashSet<String> seen=new java.util.HashSet<>();
+      queue.add(new String[]{DocumentsContract.getTreeDocumentId(tree),"Valgt mappe"});
+      String[] columns={"document_id","_display_name","mime_type","last_modified"};
+      while(!queue.isEmpty()&&!cancel.get()){
+        String[] current=queue.removeFirst();
+        if(!seen.add(current[0]))continue;
+        Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,current[0]);
+        try(android.database.Cursor c=getContentResolver().query(children,columns,null,null,null)){
+          while(c!=null && !cancel.get() && c.moveToNext()){
+            String id=c.getString(0), name=c.getString(1);
+            if(id==null||name==null)continue;
+            if(DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(2)))queue.add(new String[]{id,name});
+            else if(name.toLowerCase(java.util.Locale.ROOT).endsWith(".opml"))
+              matches.add(new OpmlMatch(DocumentsContract.buildDocumentUriUsingTree(tree,id),name,current[1],c.getLong(3)));
+          }
+        }
+      }
+    });
+  }
+  private void deliverImport(){
+    if(!readerReady || active==null || incoming==null)return;
+    String data=incoming;
+    incoming=null;
+    active.evaluateJavascript("window.akkarReceiveOpml("+JSONObject.quote(data)+")",null);
+  }
 
   @Override public void configureFlutterEngine(FlutterEngine engine) {
     super.configureFlutterEngine(engine);
@@ -61,7 +182,7 @@ public final class MainActivity extends FlutterActivity {
     @SuppressLint("SetJavaScriptEnabled")
     Reader(Context context) {
       web=new WebView(context);
-      active=web;
+      readerReady=false;active=web;
       web.setBackgroundColor(Color.rgb(6,13,32));
       WebSettings settings=web.getSettings();
       settings.setJavaScriptEnabled(true);
@@ -92,13 +213,16 @@ public final class MainActivity extends FlutterActivity {
           if(local(req.getUrl()) && "/akkar/".equals(req.getUrl().getPath()))return false;
           external(req.getUrl());return true;
         }
+        @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){
+          if(v==active)readerReady=false;
+        }
         @Override public void onPageFinished(WebView v,String url){
           checkReady(v,40);
         }
         private void checkReady(WebView v,int remaining){
-          if(active==v)v.evaluateJavascript("!!(window.akkarBack && document.getElementById('root')?.childElementCount)",value->{
+          if(active==v)v.evaluateJavascript("!!(window.akkarReceiveOpml && window.akkarBack && document.getElementById('root')?.childElementCount)",value->{
             if(active!=v)return;
-            if("true".equals(value))channel.invokeMethod("loaded",null);
+            if("true".equals(value)){readerReady=true;channel.invokeMethod("loaded",null);deliverImport();}
             else if(remaining>0)v.postDelayed(()->checkReady(v,remaining-1),150);
             else channel.invokeMethod("failed",null);
           });
@@ -115,13 +239,22 @@ public final class MainActivity extends FlutterActivity {
           catch(Exception e){picker=null;cb.onReceiveValue(null);}
           return true;
         }
+        @Override public boolean onJsConfirm(WebView v,String url,String msg,JsResult result){
+          if(!local(Uri.parse(url)) || isFinishing()){result.cancel();return true;}
+          new android.app.AlertDialog.Builder(MainActivity.this).setTitle("Akkar")
+            .setMessage(msg).setPositiveButton("OK",(dialog,which)->result.confirm())
+            .setNegativeButton("Avbryt",(dialog,which)->result.cancel())
+            .setOnCancelListener(dialog->result.cancel()).show();
+          return true;
+        }
         @Override public boolean onJsPrompt(WebView v,String url,String msg,String value,JsPromptResult result){
           if(!local(Uri.parse(url)) || !"akkar-native".equals(msg))return false;
           try {
             JSONObject obj=new JSONObject(value);
             String action=obj.getString("action");
             String data=obj.getString("data");
-            if("check".equals(action))updates.check(true);
+            if("scan".equals(action))web.post(()->chooseFolder());
+            else if("check".equals(action))updates.check(true);
             else if("open".equals(action))external(Uri.parse(data));
             else if("share".equals(action)){
               Intent send=new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,data);
@@ -143,6 +276,7 @@ public final class MainActivity extends FlutterActivity {
   }
   @Override protected void onActivityResult(int code,int result,Intent intent){
     super.onActivityResult(code,result,intent);
+    if(code==84 && result==Activity.RESULT_OK && intent!=null && intent.getData()!=null)scanFolder(intent.getData());
     if(code==81 && picker!=null){
       picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result,intent));picker=null;
     }
