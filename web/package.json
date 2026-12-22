@@ -1,0 +1,1 @@
+{"private":true,"scripts":{"build":"node prepare.cjs"},"devDependencies":{"esbuild":"0.28.2","@mozilla/readability":"0.6.0"}}

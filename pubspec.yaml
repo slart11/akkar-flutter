@@ -1,0 +1,13 @@
+name: akkar_flutter
+description: Akkar RSS for Android
+publish_to: none
+version: 2.0.0+47
+environment:
+  sdk: ">=3.13.0 <4.0.0"
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  assets:
+    - assets/akkar/
+
