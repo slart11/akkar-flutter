@@ -55,7 +55,7 @@ jobs:
           printf '%s' "$SIGNING_KEY" | base64 -d > "$store"
           tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
           "$tools/apksigner" sign --ks "$store" --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out Akkar-Flutter.apk unsigned.apk
-          "$tools/apksigner" verify --print-certs Akkar-Flutter.apk
+          "$tools/apksigner" verify --print-certs Akkar-Flutter.apk | grep -F c8a4166d659abfcbff0466ed314858275070050ce050e77aa27abe6914db0c95
           "$tools/aapt" dump badging Akkar-Flutter.apk | grep -F "versionCode='$CODE'"
           sha256sum Akkar-Flutter.apk > SHA256SUMS
       - name: Publish
@@ -63,4 +63,3 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "v$CODE" Akkar-Flutter.apk SHA256SUMS --target "$GITHUB_SHA" --title "Akkar Flutter v$CODE" --generate-notes
-

@@ -1,3 +1,9 @@
+const consentedServer = cfg=>{
+    try{
+        const url = new URL(cfg.serverUrl);
+        return url.protocol==='https:' && !url.username && !url.password && cfg.approvedServer===cfg.serverUrl;
+    }catch{return false;}
+};
 const readerUrl=url=>'/akkar/read?url='+encodeURIComponent(url);
 import {useOffline,useBackup,restoreLock,feedText} from './offline.jsx';
 const { useState, useEffect, useMemo, useRef } = React;
@@ -890,7 +896,7 @@ const { useState, useEffect, useMemo, useRef } = React;
             // Prøv egen RSS-proxy på Mac Mini først (unngår CORS-blokkering og 429/403 fra offentlige proxyer).
             try {
                 const savedTts = JSON.parse(localStorage.getItem('akkar_tts_settings') || '{}');
-                const proxyBase = String(savedTts.serverUrl || '').replace(/\/+$/, '');
+                const proxyBase = String(consentedServer(savedTts) ? savedTts.serverUrl : '').replace(/\/+$/, '');
 
                 if (proxyBase) {
                     const headers = { 'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' };
@@ -4209,8 +4215,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             const ttsAbortRef = useRef(null);
             const ttsPrefetchRef = useRef(new Map());
             const ttsActiveJobRef = useRef(null);
-            const ttsSettingsRef = useRef(ttsSettings);
-            ttsSettingsRef.current = ttsSettings;
+            const ttsSettingsRef = useRef({});
+            ttsSettingsRef.current = consentedServer(ttsSettings) ? ttsSettings : {...ttsSettings,serverUrl:'',password:''};
 
             const refreshTtsCachedStatus = async (arts) => {
                 const cfg = ttsSettingsRef.current;
@@ -4252,7 +4258,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     clearTimeout(timer);
                     clearInterval(interval);
                 };
-            }, [displayedArticles, ttsSettings.serverUrl, ttsSettings.password]);
+            }, [displayedArticles, ttsSettings.serverUrl, ttsSettings.approvedServer, ttsSettings.password]);
 
             const formatAudioTime = (sec) => {
                 if (!Number.isFinite(sec) || sec < 0) return '0:00';
@@ -4337,7 +4343,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
             useEffect(() => {
                 loadTtsFeedsFromMac();
-            }, [ttsSettings.serverUrl, ttsSettings.password]);
+            }, [ttsSettings.serverUrl, ttsSettings.approvedServer, ttsSettings.password]);
 
             useEffect(() => {
                 if (ttsSettingsOpen) {
@@ -4822,7 +4828,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     window.removeEventListener('pagehide', flushCloud);
                     window.removeEventListener('online',syncOnStart);
                 };
-            }, [isStorageHydrated]);
+            }, [isStorageHydrated,ttsSettings.approvedServer]);
 
             const clearTtsPrefetch = () => {
                 for (const entry of ttsPrefetchRef.current.values()) {
@@ -6857,11 +6863,20 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         <input
                                             type="url"
                                             value={ttsSettings.serverUrl}
-                                            onChange={(e) => updateTtsSettings({ serverUrl: e.target.value })}
+                                            onChange={(e) => updateTtsSettings({ serverUrl: e.target.value, approvedServer: '', password: '' })}
                                                 placeholder="https://server.example"
                                             className="w-full px-3 py-2 rounded-lg bg-brand-50 dark:bg-darksidebar border border-brand-200 dark:border-darkborder"
                                         />
-                                            <p className="mt-2">Valgfritt. Når du angir en server, kan Akkar sende abonnementer, artikler og lesestatus dit. Bruk kun din egen server.</p>
+                                            <label className="flex items-start gap-2 mt-2">
+  <input type="checkbox" checked={consentedServer(ttsSettings)}
+    onChange={e=>{
+      if(e.target.checked && !consentedServer({...ttsSettings,approvedServer:ttsSettings.serverUrl})){
+        showToast('Skriv inn en gyldig HTTPS-adresse.'); return;
+      }
+      updateTtsSettings({approvedServer:e.target.checked ? ttsSettings.serverUrl : ''});
+    }}/>
+  <span>Tillat synkronisering og opplesing. Abonnementer, artikler og lesestatus kan sendes til serveren over. Bruk bare en server du stoler på.</span>
+</label>
 
                                     </div>
 
