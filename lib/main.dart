@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemNavigator.setFrameworkHandlesBack(true);
   SystemChrome.setSystemUIOverlayStyle(SystemUiOverlayStyle.light);
   runApp(const Akkar());
 }
@@ -45,10 +44,7 @@ class _AkkarState extends State<Akkar> with WidgetsBindingObserver {
 
   @override
   Future<bool> didPopRoute() async {
-    if (ready && !failed && await channel.invokeMethod<bool>('back') == true) {
-      return true;
-    }
-    await channel.invokeMethod<void>('minimize');
+    await channel.invokeMethod<void>('back');
     return true;
   }
 

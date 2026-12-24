@@ -34,8 +34,43 @@ public final class MainActivity extends FlutterActivity {
 
   @Override protected void onCreate(android.os.Bundle state){
     super.onCreate(state);
+    if (android.os.Build.VERSION.SDK_INT >= 33) unregisterBack = ModernBack.install(this);
     receive(getIntent());
   }
+  private Runnable unregisterBack;
+  private boolean pendingBack;
+
+  // One owner for button and gesture navigation. Flutter has no Navigator here.
+  @Override public void setFrameworkHandlesBack(boolean handled) { }
+
+  @android.annotation.TargetApi(33)
+  private static final class ModernBack {
+    static Runnable install(MainActivity activity) {
+      android.window.OnBackInvokedDispatcher dispatcher = activity.getOnBackInvokedDispatcher();
+      android.window.OnBackInvokedCallback callback = activity::readerBack;
+      dispatcher.registerOnBackInvokedCallback(
+          android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+      return () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+    }
+  }
+
+  @Override protected void onDestroy() {
+    if (unregisterBack != null) unregisterBack.run();
+    super.onDestroy();
+  }
+
+  @SuppressWarnings("deprecation")
+  @Override public void onBackPressed() { readerBack(); }
+
+  private void readerBack() {
+    if (!readerReady || active == null) {
+      pendingBack = true;
+      return;
+    }
+    pendingBack = false;
+    active.evaluateJavascript("window.akkarBack?.()", null);
+  }
+
   @Override protected void onNewIntent(Intent intent){
     super.onNewIntent(intent);
     receive(intent);
@@ -193,12 +228,10 @@ public final class MainActivity extends FlutterActivity {
     super.configureFlutterEngine(engine);
     channel=new MethodChannel(engine.getDartExecutor().getBinaryMessenger(),"akkar/android");
     channel.setMethodCallHandler((call,result)->{
-      if(call.method.equals("back") && active!=null) {
-        active.evaluateJavascript("Boolean(window.akkarBack && window.akkarBack())",value->result.success("true".equals(value)));
-      } else if(call.method.equals("minimize")) {
-        moveTaskToBack(true);
+      if ("back".equals(call.method)) {
+        readerBack();
         result.success(null);
-      } else result.success(false);
+      } else result.notImplemented();
     });
     engine.getPlatformViewsController().getRegistry().registerViewFactory("akkar/reader",
       new PlatformViewFactory(StandardMessageCodec.INSTANCE) {
@@ -262,7 +295,12 @@ public final class MainActivity extends FlutterActivity {
         private void checkReady(WebView v,int remaining){
           if(active==v)v.evaluateJavascript("!!(window.akkarReceiveOpml && window.akkarBack && document.getElementById('root')?.childElementCount)",value->{
             if(active!=v)return;
-            if("true".equals(value)){readerReady=true;channel.invokeMethod("loaded",null);deliverImport();}
+            if ("true".equals(value)) {
+              readerReady = true;
+              channel.invokeMethod("loaded", null);
+              if (pendingBack) readerBack();
+              deliverImport();
+            }
             else if(remaining>0)v.postDelayed(()->checkReady(v,remaining-1),150);
             else channel.invokeMethod("failed",null);
           });
