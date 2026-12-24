@@ -1192,7 +1192,142 @@ const { useState, useEffect, useMemo, useRef } = React;
             });
         };
 
+const EMPTY_SAVED=[];
+// Device preferences live in the existing UI backup, separate from synced feed defaults.
+const preferenceGroups = [
+  ['Oppstart og oppdatering', [
+    ['start','Startside','first',{first:'Første kilde',last:'Sist brukte strøm',menu:'Sidemeny',saved:'Les senere'}],
+    ['resume','Husk leseposisjon i hver strøm',true],
+    ['launch','Oppdater ved oppstart',true],
+    ['interval','Automatisk oppdatering','2',{off:'Av',2:'2 minutter',5:'5 minutter',15:'15 minutter',30:'30 minutter',60:'Hver time'},'Gjelder mens appen er synlig.'],
+    ['reconnect','Oppdater når nettet er tilbake',true],
+    ['offline','Hent artikkeltekst til Les senere',true,null,'Henter tekst fra utgiveren for frakoblet lesing. Allerede lagret tekst beholdes.']
+  ]],
+  ['Artikkelliste', [
+    ['order','Sorter artikler','new',{new:'Nyeste først',old:'Eldste først',source:'Etter kilde',title:'Etter tittel'}],
+    ['savedOrder','Sorter Les senere','new',{new:'Nyeste først',old:'Eldste først',source:'Etter kilde',title:'Etter tittel'}],
+    ['group','Slå sammen lignende saker',true,null,'Når du leser en gruppe, blir alle sakene i gruppen merket som lest.'],
+    ['search','Søk i','all',{all:'Alt innhold',title:'Bare titler',source:'Bare kilder',author:'Bare forfattere'}],
+    ['photos','Vis bilder i artikkellisten',true],
+    ['summary','Vis ingress i kompakt- og rutevisning',true],
+    ['dates','Tidspunkt i listen','relative',{relative:'Relativ tid',absolute:'Dato og klokkeslett',date:'Bare dato',none:'Skjul'}],
+    ['faded','Ton ned bilder i leste saker',true]
+  ]],
+  ['Lesestatus', [
+    ['readOpen','Merk som lest ved åpning',true],
+    ['readAudio','Merk som lest ved opplesing',true],
+    ['track','Merk som lest ved rulling','off',{off:'Av',compact:'Kompakt',large:'Store kort og rutenett',all:'Alle visninger'},'Gjelder artikler du ruller forbi i strømmen.'],
+    ['confirm','Spør før hele strømmen merkes som lest',false],
+    ['bulk','Når du merker alle som lest','stream',{stream:'Hele strømmen',visible:'Bare filtrert liste'},'Velg om skjulte artikler også skal merkes.'],
+    ['next','Gå til neste uleste strøm etterpå',true],
+    ['undo','Vis Angre i','5',{5:'5 sekunder',10:'10 sekunder',20:'20 sekunder',30:'30 sekunder'}]
+  ]],
+  ['Lesing i Akkar', [
+    ['font','Skrifttype','inherit',{inherit:'Som i appen',serif:'Med seriffer','sans-serif':'Uten seriffer',monospace:'Fast bredde'}],
+    ['size','Tekststørrelse','14',{14:'14 px',16:'16 px',18:'18 px',20:'20 px',22:'22 px',24:'24 px',28:'28 px',32:'32 px'}],
+    ['leading','Linjeavstand','1.625',{'1.3':'Tett','1.625':'Normal','1.85':'Luftig','2':'Dobbel'}],
+    ['align','Tekstjustering','start',{start:'Venstre',justify:'Blokkjustert'}],
+    ['paper','Lesebakgrunn','auto',{auto:'Som i appen',light:'Hvit',sepia:'Sepia',dark:'Mørk',black:'Svart'}],
+    ['photo','Vis artikkelbilde',true],
+    ['progress','Vis lesefremdrift',false]
+  ]],
+  ['Sidemeny og utseende', [
+    ['counts','Vis antall uleste',true],
+    ['unreadOnly','Skjul kilder uten uleste saker',false,null,'Aktiv kilde og kilder med gjentatte feil vises alltid.'],
+    ['system','Følg telefonens lyse eller mørke tema',false],
+    ['motion','Reduser bevegelser',false]
+  ]],
+  ['Bevegelser', [
+    ['pull','Dra ned for å oppdatere',true],
+    ['pinch','Endre tekststørrelse med to fingre',true],
+    ['swipe','Sveip på artikler',true],
+    ['distance','Sveipelengde','normal',{short:'Kort',normal:'Normal',long:'Lang'}],
+    ['vibrate','Vibrer ved sveip hvis enheten støtter det',true]
+  ]]
+];
+const prefRows=preferenceGroups.flatMap(([,rows])=>rows);
+const prefDefaults=Object.fromEntries(prefRows.map(([k,,v])=>[k,v]));
+const Preferences=React.createContext(prefDefaults);
+function readUi(){
+  try{return JSON.parse(localStorage.getItem('akkar_ui_state'))||{};}catch{return {};}
+}
+function loadPreferences(){
+  const saved=readUi().preferences||{};
+  const result={...prefDefaults};
+  for(const [key,,value,options] of prefRows){
+    const v=saved[key];
+    if(options ? typeof v==='string' && Object.prototype.hasOwnProperty.call(options,v) : typeof v==='boolean')result[key]=v;
+  }
+  return result;
+}
+function readerColors(p){
+  const colors={light:['#fff','#17202a'],sepia:['#f5ecd8','#413529'],dark:['#17212c','#e2e8f0'],black:['#000','#f5f5f5']}[p.paper];
+  return colors?{backgroundColor:colors[0],color:colors[1]}:{};
+}
+function readerStyle(p){
+  return {fontFamily:p.font,fontSize:p.size+'px',lineHeight:p.leading,textAlign:p.align,overflowWrap:'anywhere'};
+}
+function ReaderOptions({prefs:p,update}){
+  const [query,setQuery]=useState('');
+  const q=query.trim().toLocaleLowerCase('nb-NO');
+  const groups=preferenceGroups.map(([name,rows])=>[name,rows.filter(([,label,,opts,hint])=>
+    [name,label,hint,...Object.values(opts||{})].join(' ').toLocaleLowerCase('nb-NO').includes(q))]).filter(([,rows])=>rows.length);
+  return <div className="reader-options">
+    <style>{`
+      .reader-options{font-size:14px;line-height:1.4}
+      .reader-options details,.reader-options input[type=search]{width:100%;border:1px solid #8395a84d;border-radius:12px;margin-bottom:8px}
+      .reader-options summary{padding:14px 12px;font-weight:600;cursor:pointer}
+      .reader-options label{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;min-height:48px;border-top:1px solid #8395a833}
+      .reader-options label>span{flex:1 1 119px}
+      .reader-options small{display:block;opacity:.8;font-size:12px;margin-top:4px}
+      .reader-options select,.reader-options input[type=search]{color:inherit;background:transparent;padding:9px;font-size:14px;max-width:100%}
+      .reader-options select{border:1px solid #8395a877;border-radius:8px}
+      .reader-options option{background:white;color:#17202a}
+      .reader-options input[type=checkbox]{width:20px;height:20px;accent-color:#167d89}
+    `}</style>
+    <input aria-label="Søk i lesevalg" type="search" placeholder="Søk i lesevalg" value={query} onChange={e=>setQuery(e.target.value)}/>
+    {!groups.length&&<p>Ingen treff blant lesevalgene.</p>}
+    {groups.map(([name,rows])=><details key={name+Boolean(q)} open={!!q}>
+      <summary>{name}</summary>
+      {rows.map(([k,label,,opts,hint])=><label key={k}><span>{label}{hint&&<small>{hint}</small>}</span>
+        {opts?<select value={p[k]} onChange={e=>update({...p,[k]:e.target.value})}>
+          {Object.entries(opts).map(([v,t])=><option key={v} value={v}>{t}</option>)}
+        </select>:<input type="checkbox" checked={p[k]} onChange={e=>update({...p,[k]:e.target.checked})}/>}
+      </label>)}
+      {name==='Lesing i Akkar'&&<p style={{padding:14,...readerColors(p),...readerStyle(p)}}>Langs kysten går båtene ut før sola står opp. Slik ser teksten ut når du leser i Akkar.</p>}
+    </details>)}
+    <button type="button" className="w-full py-3" onClick={()=>{if(window.confirm('Tilbakestille lesevalgene i disse seks gruppene? Kilder og lesestatus beholdes.'))update(prefDefaults);}}>Tilbakestill lesevalg</button>
+  </div>;
+}
+function sortStories(items,order){
+  if(order==='new')return items;
+  const cmp=new Intl.Collator('nb-NO',{numeric:true,sensitivity:'base'});
+  return [...items].sort((a,b)=>order==='old'?(Date.parse(a.pubDate)||0)-(Date.parse(b.pubDate)||0):
+    order==='source'?cmp.compare(a.feedTitle||'',b.feedTitle||''):cmp.compare(a.title||'',b.title||''));
+}
+function storyDate(date,p){
+  if(p.dates==='none')return '';
+  if(p.dates==='relative')return formatTimeAgo(date);
+  if(!date||!Number.isFinite(Date.parse(date)))return '';
+  return new Date(date).toLocaleDateString('nb-NO',p.dates==='date'?{}:{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+}
+function resumeFilter(folders){
+  const last=readUi().lastStream;
+  if(!last?.id)return null;
+  for(const folder of folders){
+    if(last.type==='folder'&&folder.id===last.id)return {type:'folder',id:folder.id,name:folder.name};
+    const feed=folder.feeds?.find(f=>f.id===last.id);
+    if(last.type==='feed'&&feed)return {type:'feed',id:feed.id,name:feed.title};
+  }
+  return null;
+}
+
         function AkkarApp() {
+            const [prefs,setPrefs]=useState(loadPreferences);
+            const prefRef=useRef(prefs);
+            prefRef.current=prefs;
+            const progressRef=useRef(null);
+            const tracking=useRef({});
             const [folders, setFolders] = useState(() => {
                 const saved = localStorage.getItem('akkar_folders_v3') || localStorage.getItem('vaak_folders_v3');
                 if (saved) {
@@ -1360,9 +1495,11 @@ const { useState, useEffect, useMemo, useRef } = React;
             };
 
             const initialTopFeedResult = findTopmostSidebarFeed(folders, articles, true);
-            const startupAutoFeedResolvedRef = useRef(initialTopFeedResult.hasArticles);
+            const initialLast=useMemo(()=>prefs.start==='last'?resumeFilter(folders):null,[]);
+            const startupAutoFeedResolvedRef = useRef(!!initialLast || initialTopFeedResult.hasArticles);
 
             const [activeFilter, setActiveFilter] = useState(() => {
+                if(initialLast)return initialLast;
                 const topFeed = initialTopFeedResult.feed;
                 return topFeed
                     ? { type: 'feed', id: topFeed.id, name: topFeed.title }
@@ -1389,7 +1526,7 @@ const { useState, useEffect, useMemo, useRef } = React;
             }, [articles, folders, activeFilter.type, activeFilter.id]);
             const [searchQuery, setSearchQuery] = useState('');
             // Brukes nå som åpen/lukket tilstand for Lagret-panelet.
-            const [showReadLaterOnly, setShowReadLaterOnly] = useState(false);
+            const [showReadLaterOnly, setShowReadLaterOnly] = useState(prefs.start==='saved');
             const [savedPanelHideRead, setSavedPanelHideRead] = useState(() => {
                 try {
                     const savedUi = JSON.parse(localStorage.getItem('akkar_ui_state') || '{}');
@@ -1477,7 +1614,7 @@ const { useState, useEffect, useMemo, useRef } = React;
             const [savedTopIconFlash, setSavedTopIconFlash] = useState(false);
             const savedTopIconTimerRef = useRef(null);
 const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
-            const [isMenuOpen, setIsMenuOpen] = useState(false);
+            const [isMenuOpen, setIsMenuOpen] = useState(prefs.start==='menu');
             const [isAppSettingsOpen, setIsAppSettingsOpen] = useState(false);
             const [readingArticle, setReadingArticle] = useState(null);
             const [openInExternalBrowser, setOpenInExternalBrowser] = useState(() => {
@@ -1561,6 +1698,14 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             const [toastMessage, setToastMessage] = useState(null);
             const [darkMode, setDarkMode] = useState(()=>localStorage.getItem('akkar_dark_mode')!=='false');
             useEffect(()=>{try{localStorage.setItem('akkar_dark_mode',String(darkMode));}catch{}},[darkMode]);
+            useEffect(()=>{
+                if(!prefs.system)return;
+                const media=window.matchMedia('(prefers-color-scheme: dark)');
+                const apply=()=>setDarkMode(media.matches);
+                apply();
+                media.addEventListener('change',apply);
+                return ()=>media.removeEventListener('change',apply);
+            },[prefs.system]);
             const [pullDistance, setPullDistance] = useState(0);
             const [isPullDragging, setIsPullDragging] = useState(false);
             const pullDistanceRef = useRef(0);
@@ -1913,6 +2058,8 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             const persistUiState = () => {
                 try {
                     localStorage.setItem('akkar_ui_state', JSON.stringify({
+                        preferences:prefRef.current,
+                        lastStream:{type:activeFilterRef.current.type,id:activeFilterRef.current.id},
                         savedPanelHideRead: !!savedPanelHideReadRef.current,
                         scrollPositions: scrollPositionsRef.current || {}
                     }));
@@ -1923,7 +2070,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
             useEffect(() => {
                 persistUiState();
-            }, [savedPanelHideRead]);
+            }, [savedPanelHideRead,prefs,activeFilter.id,activeFilter.type]);
 
 
             const persistArticlesNow = async (list) => {
@@ -2115,18 +2262,19 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 // Nettverksoppdatering starter umiddelbart. UI-et kan samtidig vise
                 // oppstartscachen, mens IndexedDB hydreres parallelt.
                 lastAutoRefreshRef.current = Date.now();
-                refreshAllFeeds(false, true);
+                if(prefRef.current.launch)refreshAllFeeds(false, true);
 
                 const runAutoRefresh = () => {
                     if (document.hidden) return;
                     const now = Date.now();
-                    if (now - lastAutoRefreshRef.current < 2 * 60 * 1000) return;
+                    const minutes=Number(prefRef.current.interval);
+                    if (!minutes || now - lastAutoRefreshRef.current < minutes * 60 * 1000) return;
                     lastAutoRefreshRef.current = now;
                     refreshAllFeeds(true, false);
                 };
 
                 const intervalId = setInterval(runAutoRefresh, 10 * 1000);
-                const reconnect=()=>refreshAllFeeds(true,false);
+                const reconnect=()=>prefRef.current.reconnect&&refreshAllFeeds(true,false);
                 window.addEventListener('online',reconnect);
                 return () => {clearInterval(intervalId);window.removeEventListener('online',reconnect);};
             }, []);
@@ -3011,7 +3159,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                             art.author || ''
                         ].join(' ').toLocaleLowerCase('nb-NO');
 
-                        if (!searchableText.includes(query)) return false;
+                        if (!(prefs.search==='all'?searchableText:String(({title:art.title,source:art.feedTitle,author:art.author})[prefs.search]||'').toLocaleLowerCase('nb-NO')).includes(query)) return false;
                     }
 
                     return true;
@@ -3020,11 +3168,11 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     const dateB = new Date(b.pubDate).getTime() || 0;
                     return dateB - dateA;
                 });
-            }, [articles, activeFilter.type, activeFilter.id, activeStreamSettings.hideRead, activeStreamSettings.requireImage, folders, blockedWords, searchQuery, recentlyReadIds]);
+            }, [prefs.search,articles, activeFilter.type, activeFilter.id, activeStreamSettings.hideRead, activeStreamSettings.requireImage, folders, blockedWords, searchQuery, recentlyReadIds]);
 
             const displayedArticles = useMemo(
-                () => groupSimilarStories(filteredArticles),
-                [filteredArticles]
+                () => sortStories(prefs.group?groupSimilarStories(filteredArticles):filteredArticles,prefs.order),
+                [filteredArticles,prefs.group,prefs.order]
             );
 
             const captureScrollAnchor = (root, streamKey) => {
@@ -3057,12 +3205,42 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     [streamKey]: nextPosition
                 };
             };
-
+            // Only track cards actually visible during a user gesture. Restoring
+            // a scroll anchor or changing filters must not mark anything read.
+            const beginTracking = event => {
+                const mode=prefs.track;
+                const layout=activeStreamSettings.cardStyle==='compact'?'compact':'large';
+                if(event.touches?.length>1){tracking.current={};return;}
+                if(mode!=='all'&&mode!==layout)return;
+                const root=event.currentTarget;
+                const edge=root.getBoundingClientRect();
+                const visible=new Map();
+                for(const card of root.querySelectorAll('.akkar-compact-card,.akkar-large-card')){
+                    const shell=card.closest('[data-akkar-article-index]');
+                    if(!shell)continue;
+                    const box=shell.getBoundingClientRect();
+                    if(box.bottom>edge.top&&box.top<edge.bottom)visible.set(shell,shell.dataset.akkarArticleId);
+                }
+                tracking.current={visible,stream:activeStreamKey,until:performance.now()+1800};
+            };
+            useEffect(()=>{tracking.current={};},[activeStreamKey,searchQuery,prefs,isAppSettingsOpen,isMenuOpen,readingArticle,showReadLaterOnly,activeStreamSettings.cardStyle]);
             const handleMainScroll = (event) => {
                 const root = event.currentTarget;
                 const currentTop = root.scrollTop;
                 const delta = currentTop - lastScrollTopRef.current;
                 lastScrollTopRef.current = currentTop;
+                const t=tracking.current;
+                if(t.stream===activeStreamKey&&performance.now()<t.until&&delta>0){
+                    const top=root.getBoundingClientRect().top;
+                    const passed=[];
+                    for(const [shell,id] of t.visible){
+                        if(!shell.isConnected||shell.dataset.akkarArticleId!==id||shell.getBoundingClientRect().bottom>top)continue;
+                        const art=displayedArticles[Number(shell.dataset.akkarArticleIndex)];
+                        if(art&&String(art.id)===id&&!art.read)passed.push(art,...(art.relatedArticles||[]));
+                    }
+                    if(passed.length)setGroupedReadState({...passed[0],relatedArticles:passed.slice(1)},true);
+                    beginTracking(event);
+                }
 
                 if (currentTop <= 60) {
                     upScrollAccumRef.current = 0;
@@ -3111,7 +3289,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 if (!activeStreamKey || !mainScrollRef.current) return;
                 if (restoredStreamKeyRef.current === activeStreamKey) return;
 
-                const savedPosition = scrollPositionsRef.current?.[activeStreamKey];
+                const savedPosition = prefs.resume && scrollPositionsRef.current?.[activeStreamKey];
 
                 // Hvis vi har en lagret posisjon, men artiklene ennå ikke er lastet,
                 // vent til listen finnes før vi prøver å finne ankerartikkelen.
@@ -3148,16 +3326,16 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             }, [activeStreamKey, displayedArticles.length]);
 
             const savedArticles = useMemo(() => {
-                return articles
+                return sortStories(articles
                     .filter(article => article.starred)
                     .sort((a, b) =>
                         (new Date(b.pubDate).getTime() || 0) -
                         (new Date(a.pubDate).getTime() || 0)
-                    );
-            }, [articles]);
+                    ),prefs.savedOrder);
+            }, [articles,prefs.savedOrder]);
 
             const [readLocal,setReadLocal]=useState(false);
-            const online=useOffline(savedArticles,isStorageHydrated,setArticles);
+            const online=useOffline(prefs.offline?savedArticles:EMPTY_SAVED,isStorageHydrated,setArticles);
             const visibleSavedArticles = useMemo(() => {
                 return savedPanelHideRead
                     ? savedArticles.filter(article => !article.read)
@@ -3484,12 +3662,12 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             !articleMatchesBlockedWords(article, blockedWords)
                         );
 
-                        counts.set(feed.id, groupSimilarStories(visibleUnread).length);
+                        counts.set(feed.id, (prefs.group?groupSimilarStories(visibleUnread):visibleUnread).length);
                     });
                 });
 
                 return counts;
-            }, [articles, folders, blockedWords]);
+            }, [prefs.group,articles, folders, blockedWords]);
 
             const unreadCountByFolder = useMemo(() => {
                 const counts = new Map();
@@ -3504,11 +3682,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     );
 
                     // Skjulte ord og sammenslåtte duplikater teller ikke ekstra.
-                    counts.set(folder.id, groupSimilarStories(visibleUnread).length);
+                    counts.set(folder.id, (prefs.group?groupSimilarStories(visibleUnread):visibleUnread).length);
                 });
 
                 return counts;
-            }, [articles, folders, blockedWords]);
+            }, [prefs.group,articles, folders, blockedWords]);
 
             const getUnreadCount = (feedId) =>
                 unreadCountByFeed.get(feedId) || 0;
@@ -4074,11 +4252,12 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             };
 
             const markVisibleReadAndGoNext = () => {
-                // Marker hele den aktive strømmen som lest – også artikler som akkurat nå
-                // er skjult av ord-filter, søk, Les senere-filter eller andre visningsfiltre.
+
+
                 // Bare artikler som faktisk endres fra ulest -> lest lagres for Angre.
-                const changedArticles = getCurrentStreamArticles()
+                const changedArticles = (prefs.bulk==='visible'?filteredArticles:getCurrentStreamArticles())
                     .filter(article => !article.read);
+                if(changedArticles.length && prefs.confirm && !window.confirm('Merke '+changedArticles.length+' uleste artikler som lest'+(prefs.bulk==='visible'?' i den filtrerte listen?':' i hele strømmen, inkludert skjulte artikler?')))return;
                 const changedIds = changedArticles.map(article => article.id);
 
                 recordReadUrls(changedArticles.map(a => a.url).filter(Boolean), true);
@@ -4098,7 +4277,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 undoTimerRef.current = setTimeout(() => {
                     setUndoReadSnapshot(null);
                     undoTimerRef.current = null;
-                }, 5000);
+                }, Number(prefs.undo)*1000);
 
                 setArticles(prev => prev.map(article =>
                     changedIdSet.has(article.id)
@@ -4106,6 +4285,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         : article
                 ));
 
+                if(!prefs.next)return;
                 const query = searchQuery.trim().toLocaleLowerCase('nb-NO');
                 const articleVisibleInStream = (art, settings) => {
                     if (art.read || changedIdSet.has(art.id)) return false;
@@ -4147,7 +4327,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             art.feedTitle || '',
                             art.author || ''
                         ].join(' ').toLocaleLowerCase('nb-NO');
-                        if (!searchableText.includes(query)) return false;
+                        if (!(prefs.search==='all'?searchableText:String(({title:art.title,source:art.feedTitle,author:art.author})[prefs.search]||'').toLocaleLowerCase('nb-NO')).includes(query)) return false;
                     }
 
                     return true;
@@ -4313,7 +4493,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             const openArticle = (art,local=false) => {
                 if (!art) return;
 
-                setGroupedReadState(art, true);
+                if(prefs.readOpen)setGroupedReadState(art, true);
                 if (openInExternalBrowser && navigator.onLine && local!==true) {
                     if (art.url) {
                         window.open(art.url, '_blank', 'noopener,noreferrer');
@@ -4350,7 +4530,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 }
             });
             const backups=useBackup(openAkkarDb,readAkkarDbValue,isStorageHydrated,articles,isAppSettingsOpen,
-                [folders,blockedWords,streamSettings,globalStreamSettings,feedSpecificSettings,openInExternalBrowser,ttsSettings,darkMode,savedPanelHideRead]);
+                [prefs,folders,blockedWords,streamSettings,globalStreamSettings,feedSpecificSettings,openInExternalBrowser,ttsSettings,darkMode,savedPanelHideRead]);
             const [ttsSettingsOpen, setTtsSettingsOpen] = useState(false);
             const [ttsCachedMap, setTtsCachedMap] = useState({});
             const [ttsAutoFeeds, setTtsAutoFeeds] = useState([]);
@@ -4706,6 +4886,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 };
 
                 const onTouchStart = (e) => {
+                    if(!prefRef.current.pinch)return;
                     if (e.touches.length === 2) {
                         pinchZoomRef.current = {
                             startDist: getDist(e.touches),
@@ -5350,7 +5531,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 }
 
                 // Marker saken som lest (og grået ut frem til oppdatering/bytte) når opplesing starter.
-                if (!art.read) {
+                if (prefRef.current.readAudio && !art.read) {
                     setGroupedReadState(art, true);
                 }
 
@@ -5655,6 +5836,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             };
 
             const handlePullStart = (e) => {
+                if(!prefs.pull)return;
                 if (
                     !isRefreshing &&
                     !refreshInFlight.current &&
@@ -5863,7 +6045,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 </button>
 
                                 <button
-                                    onClick={() => setDarkMode(!darkMode)}
+                                    onClick={() => {if(prefs.system)setPrefs({...prefs,system:false});setDarkMode(!darkMode);}}
                                     className="p-2 rounded-lg bg-white dark:bg-darkcard border border-brand-100 dark:border-darkborder text-xs font-medium flex flex-col items-center gap-1 hover:border-brand-400"
                                 >
                                     <span
@@ -6068,7 +6250,9 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             }
 
             return (
+                <Preferences.Provider value={prefs}>
                 <div className="h-screen w-screen bg-brand-50 dark:bg-darkbg text-gray-900 dark:text-gray-100 overflow-hidden font-sans relative">
+                    {prefs.motion&&<style>{'*:not(.animate-spin),*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0ms!important;scroll-behavior:auto!important}'}</style>}
                     {/* Hovedside: bare artikler */}
                     <main className="h-full w-full lg:pl-80 bg-brand-50/60 dark:bg-darkbg overflow-hidden">
                             {/* Artikler */}
@@ -6077,6 +6261,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 className="h-full overflow-y-scroll px-0 pb-2 pt-4 sm:p-4 lg:pl-4 lg:pt-4 overscroll-y-contain"
                                 style={{ scrollbarGutter: 'stable' }}
                                 onScroll={handleMainScroll}
+                                onTouchStartCapture={beginTracking}
                                 onTouchStart={handlePullStart}
                                 onTouchMove={handlePullMove}
                                 onTouchEnd={handlePullEnd}
@@ -6752,8 +6937,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     <button
                         onClick={markVisibleReadAndGoNext}
                         className="fixed bottom-5 right-5 z-40 w-14 h-14 rounded-full bg-brand-600 hover:bg-brand-700 text-white shadow-2xl shadow-brand-900/30 border border-brand-700 flex items-center justify-center transition-transform active:scale-95"
-                        title="Marker alle artikler i denne strømmen som lest og gå videre"
-                        aria-label="Marker alle artikler i denne strømmen som lest og gå videre"
+                        title={(prefs.bulk==='visible'?'Merk filtrert liste':'Merk hele strømmen')+' som lest'+(prefs.next?' og gå videre':'')}
+                        aria-label={(prefs.bulk==='visible'?'Merk filtrert liste':'Merk hele strømmen')+' som lest'+(prefs.next?' og gå videre':'')}
                     >
                         <NauticalIcon name="anchor" className="w-11 h-11" />
                     </button>
@@ -7263,9 +7448,9 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 <div className="space-y-3 text-xs">
                                     <label className="flex items-start justify-between gap-3 p-3 rounded-xl bg-brand-50/70 dark:bg-darksidebar/70 border border-brand-100 dark:border-darkborder cursor-pointer">
                                         <div>
-                                            <div className="font-semibold text-sm">Åpne i standard ekstern nettleser</div>
+                                            <div className="font-semibold text-sm">Åpne i ekstern nettleser</div>
                                             <div className="text-[11px] opacity-75 mt-0.5">
-                                                Når dette er på, åpnes artikler i din standard eksterne nettleser når du trykker på dem. Slå av for å lese i Akkar.
+                                                Slå av for å lese i Akkar med egne valg for skrift, bakgrunn og lesefremdrift.
                                             </div>
                                         </div>
                                         <input
@@ -7276,6 +7461,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         />
                                     </label>
                                     <button className="w-full rounded-lg border py-3 text-sm font-semibold" onClick={()=>nativeAction('check','')}>Se etter oppdateringer</button>
+                                    <ReaderOptions prefs={prefs} update={setPrefs}/>
                                     {backups}
                                 </div>
 
@@ -7326,22 +7512,28 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     </div>
                                 </div>
 
-                                <div className="p-5 overflow-y-auto space-y-4">
+                                {prefs.progress&&<div style={{height:4,background:'#8494a533'}}><div ref={progressRef} style={{height:4,background:'#1ab9a5',width:0}}/></div>}
+                                <div style={readerColors(prefs)} ref={node=>{
+                                    if(!node||!progressRef.current)return;
+                                    const update=()=>{if(progressRef.current)progressRef.current.style.width=(node.scrollHeight<=node.clientHeight?100:Math.min(100,100*node.scrollTop/(node.scrollHeight-node.clientHeight)))+'%';};
+                                    node.onscroll=update;requestAnimationFrame(update);
+                                }} className="p-5 overflow-y-auto space-y-4">
                                     <h2 className="text-lg sm:text-xl font-bold leading-snug">{readingArticle.title || 'Uten tittel'}</h2>
                                     {readingArticle.pubDate && (
                                         <div className="text-xs opacity-70">
                                             {new Date(readingArticle.pubDate).toLocaleString('nb-NO')}
                                         </div>
                                     )}
-                                    {online && readingArticle.imageUrl && readingArticle.imageUrl !== APP_LOGO && (
+                                    {prefs.photo && online && readingArticle.imageUrl && readingArticle.imageUrl !== APP_LOGO && (
                                         <img
                                             src={readingArticle.imageUrl}
+                                            onLoad={e=>e.target.parentNode?.onscroll?.()}
                                             alt=""
                                             className="w-full max-h-72 object-cover rounded-xl border border-brand-100 dark:border-darkborder"
                                         />
                                     )}
                                     <div className="text-xs opacity-75">{readingArticle.offlineText ? 'Lagret artikkeltekst' : feedText(readingArticle.content).length > (readingArticle.summary||'').length ? 'Tekst fra RSS-kilden' : 'Bare utdrag fra RSS-kilden'}</div>
-                                    <p className="text-sm leading-relaxed whitespace-pre-line">
+                                    <p style={readerStyle(prefs)} className="text-sm leading-relaxed whitespace-pre-line">
                                         {readingArticle.offlineText || feedText(readingArticle.content) || readingArticle.summary || 'Ingen forhåndsvisning tilgjengelig.'}
                                     </p>
                                 </div>
@@ -8008,6 +8200,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     )}
 
                 </div>
+                </Preferences.Provider>
             );
         }
 
@@ -8023,6 +8216,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             onNavigate,
             ungroupedSlot = null
         }) {
+            const prefs=React.useContext(Preferences);
             const [isOpen, setIsOpen] = useState(() => {
                 if (folder.id === UNGROUPED_FOLDER_ID) return true;
 
@@ -8235,7 +8429,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
-                                {folderUnread > 0 && (
+                                {prefs.counts && folderUnread > 0 && (
                                     <span className="text-[10px] font-bold bg-brand-100 dark:bg-darkcard text-brand-700 dark:text-brand-200 px-1.5 py-0.5 rounded-full border border-brand-200/60 dark:border-darkborder">
                                         {folderUnread}
                                     </span>
@@ -8261,6 +8455,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     const isFeedActive = activeFilter.type === 'feed' && activeFilter.id === feed.id;
                                     const health = feedHealth?.[feed.id] || null;
                                     const hasRepeatedFailures = (health?.failureCount || 0) >= 3;
+                                    if(prefs.unreadOnly&&!feedUnread&&!isFeedActive&&!hasRepeatedFailures)return null;
 
                                     return (
                                         <div
@@ -8359,7 +8554,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                         </span>
                                                     )}
 
-                                                    {feedUnread > 0 && (
+                                                    {prefs.counts && feedUnread > 0 && (
                                                         <span className="text-[10px] text-brand-600/80 dark:text-brand-200/80 font-medium">
                                                             {feedUnread}
                                                         </span>
@@ -8804,6 +8999,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             cardScale = 100,
             savedPanelMode = false
         }) {
+            const prefs=React.useContext(Preferences);
             const shareArticle = async () => {
                 let text = cleanRssSummary(article.summary || article.content || '');
 
@@ -8894,21 +9090,21 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             </div>
                         ) : (
                             <>
-                                <div className="akkar-compact-thumb aspect-square shrink-0 overflow-hidden bg-brand-50 dark:bg-darksidebar relative self-start">
+                                {prefs.photos && <div className="akkar-compact-thumb aspect-square shrink-0 overflow-hidden bg-brand-50 dark:bg-darksidebar relative self-start">
                                     <img
                                         src={(article.imageUrl && !article.imageUrl.includes('placehold.co')) ? article.imageUrl : APP_LOGO}
                                         alt={article.title}
                                         loading="lazy"
                                         decoding="async"
                                         className={`w-full h-full object-cover group-hover:scale-[1.03] transition-all duration-300 ${
-                                            article.read ? 'grayscale opacity-60' : ''
+                                            prefs.faded && article.read ? 'grayscale opacity-60' : ''
                                         }`}
                                         onError={(e) => {
                                             e.currentTarget.onerror = null;
                                             e.currentTarget.src = APP_LOGO;
                                         }}
                                     />
-                                </div>
+                                </div>}
 
                                 <div className="akkar-compact-body relative min-w-0 flex-1 px-3 py-1 sm:px-4 sm:py-1.5 lg:pb-10 flex flex-col overflow-hidden">
                                     <div className={`akkar-compact-meta flex items-center gap-2 leading-none mb-0.5 min-w-0 ${
@@ -8919,8 +9115,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         <span className="font-semibold text-brand-600 dark:text-accent-300 truncate">
                                             {article.feedTitle}
                                         </span>
-                                        <span className="shrink-0">•</span>
-                                        <span className="shrink-0">{formatTimeAgo(article.pubDate)}</span>
+                                        {prefs.dates!=='none' && <span className="shrink-0">•</span>}
+                                        <span className="shrink-0">{storyDate(article.pubDate,prefs)}</span>
                                     </div>
 
                                     <h3 className={`akkar-compact-title font-bold leading-[1.18] line-clamp-2 ${
@@ -8931,13 +9127,13 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         {article.title}
                                     </h3>
 
-                                    <p className={`akkar-compact-summary mt-0.5 flex-1 min-h-0 leading-[1.28] overflow-hidden ${
+                                    {prefs.summary && <p className={`akkar-compact-summary mt-0.5 flex-1 min-h-0 leading-[1.28] overflow-hidden ${
                                         article.read
                                             ? 'text-gray-500 dark:text-slate-400'
                                             : 'text-brand-800 dark:text-slate-200'
                                     }`}>
                                         {article.summary}
-                                    </p>
+                                    </p>}
 
                                     <div className="flex absolute right-2 bottom-2 z-20 items-center gap-1.5">
                                         <button
@@ -9001,6 +9197,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             roundedClass = 'rounded-xl',
             children
         }) {
+            const prefs=React.useContext(Preferences);
             const [swipeX, setSwipeX] = useState(0);
             const swipeXRef = useRef(0);
             const swipeCardRef = useRef(null);
@@ -9023,8 +9220,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
             const ACTION_RED = '#A82151';
             const ACTION_YELLOW = '#A9843C';
-            const READ_TRIGGER = 56;
-            const GEAR_ENGAGE_X = -86;
+            const READ_TRIGGER = prefs.distance==='short'?40:prefs.distance==='long'?84:56;
+            const GEAR_ENGAGE_X = prefs.distance==='short'?-60:prefs.distance==='long'?-116:-86;
             const GEAR_SHIFT_Y = 22;
 
             useEffect(() => {
@@ -9039,7 +9236,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 if (activeSwipeActionRef.current === action) return;
                 activeSwipeActionRef.current = action;
 
-                if (action && navigator.vibrate) {
+                if (prefs.vibrate && action && navigator.vibrate) {
                     try { navigator.vibrate(16); } catch {}
                 }
 
@@ -9151,6 +9348,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             };
 
             const handleTouchStart = (e) => {
+                if(!prefs.swipe)return;
                 if (e.touches?.length !== 1) return;
 
                 touchStart.current = {
@@ -9398,6 +9596,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
         }
 
         function LargeArticleItem({ article, onOpen, onToggleRead, onToggleStar, onSpeak, isTtsActive = false, isTtsPlaying = false, isTtsLoading = false, isTtsCached = false, textScale = 100, cardScale = 100, gridMode = false }) {
+            const prefs=React.useContext(Preferences);
             const shareArticle = async () => {
                 let ingress = cleanRssSummary(article.summary || article.content || '');
                 ingress = ingress
@@ -9445,7 +9644,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         }}
                         className="akkar-large-card w-full rounded-2xl overflow-hidden bg-white dark:bg-darkcard border border-brand-100 dark:border-darkborder cursor-pointer shadow-sm hover:border-brand-400 transition-colors"
                     >
-                        <div
+                        {prefs.photos && <div
                             className="relative w-full overflow-hidden bg-darksidebar"
                             style={{
                                 aspectRatio: 1.6 / (cardScale / 100)
@@ -9456,13 +9655,13 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 alt={article.title}
                                 loading="lazy"
                                 decoding="async"
-                                className={`absolute inset-0 w-full h-full object-cover ${article.read ? 'grayscale opacity-65' : ''}`}
+                                className={`absolute inset-0 w-full h-full object-cover ${prefs.faded && article.read ? 'grayscale opacity-65' : ''}`}
                                 onError={(e) => {
                                     e.currentTarget.onerror = null;
                                     e.currentTarget.src = APP_LOGO;
                                 }}
                             />
-                        </div>
+                        </div>}
 
                         <div className="p-3">
                             <div
@@ -9472,7 +9671,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         : 'text-brand-600 dark:text-brand-200'
                                 }`}
                             >
-                                {formatTimeAgo(article.pubDate)}
+                                {storyDate(article.pubDate,prefs)}
                             </div>
 
                             <h2
@@ -9485,7 +9684,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 {article.title}
                             </h2>
 
-                            <p
+                            {prefs.summary && <p
                                 className={`leading-[1.35] line-clamp-4 ${
                                     article.read
                                         ? 'text-gray-500 dark:text-slate-400'
@@ -9496,7 +9695,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 }}
                             >
                                 {ingress || article.title}
-                            </p>
+                            </p>}
 
                             <div className="flex justify-end items-center gap-1.5 mt-3">
                                 <button
@@ -9567,20 +9766,20 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     }}
                     className={`akkar-large-card relative w-full ${gridMode ? 'rounded-2xl' : 'rounded-none sm:rounded-2xl'} overflow-hidden bg-darksidebar cursor-pointer shadow-md`}
                 >
-                    <img
+                    {prefs.photos && <img
                         src={(article.imageUrl && !article.imageUrl.includes('placehold.co')) ? article.imageUrl : APP_LOGO}
                         alt={article.title}
                         loading="lazy"
                         decoding="async"
-                        className={`absolute inset-0 w-full h-full object-cover ${article.read ? 'grayscale opacity-65' : ''}`}
+                        className={`absolute inset-0 w-full h-full object-cover ${prefs.faded && article.read ? 'grayscale opacity-65' : ''}`}
                         onError={(e) => {
                             e.currentTarget.onerror = null;
                             e.currentTarget.src = APP_LOGO;
                         }}
-                    />
+                    />}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent"></div>
                     <div className="absolute left-0 right-0 bottom-0 p-4 lg:pr-36">
-                        <div className="akkar-large-meta text-white/75 mb-1.5">{formatTimeAgo(article.pubDate)}</div>
+                        <div className="akkar-large-meta text-white/75 mb-1.5">{storyDate(article.pubDate,prefs)}</div>
                         <h2 className={`akkar-large-title font-bold leading-tight ${article.read ? 'text-gray-300' : 'text-white'}`}>
                             {article.title}
                         </h2>
