@@ -3,7 +3,22 @@ let s=fs.readFileSync('app.jsx','utf8').replaceAll('\r','');
 const start=s.indexOf('            useEffect(() => {',s.indexOf('mobileBackStateRef.current = {'));
 const end=s.indexOf('            }, []);',start);
 if(start<0||end<start)throw Error('Back handlers missing');
-s=s.slice(0,start)+`            useEffect(() => {
+s=s.slice(0,start)+`            const exitDeadline = useRef(0);
+            const [exitHint,setExitHint] = useState(false);
+            const clearExit = () => {
+                exitDeadline.current = 0;
+                setExitHint(false);
+            };
+            React.useLayoutEffect(clearExit,[isMenuOpen]);
+            useEffect(() => {
+                if(!exitHint)return;
+                const id=setTimeout(clearExit,Math.max(0,exitDeadline.current-performance.now()));
+                return ()=>clearTimeout(id);
+            },[exitHint]);
+            useEffect(() => {
+                window.addEventListener('pagehide',clearExit);
+                document.addEventListener('visibilitychange',clearExit);
+                document.addEventListener('pointerdown',clearExit,true);
                 window.akkarBack=()=>{
                     const s=mobileBackStateRef.current;
                     if(s.readingArticle)setReadingArticle(null);
@@ -20,12 +35,30 @@ s=s.slice(0,start)+`            useEffect(() => {
                     else if(s.isShortcutsOpen)setIsShortcutsOpen(false);
                     else if(s.showReadLaterOnly)setShowReadLaterOnly(false);
                     else if(s.ttsExpanded)setTtsState(prev=>({...prev,expanded:false}));
-                    else setIsMenuOpen(open=>!open);
+                    else if(!s.isMenuOpen)setIsMenuOpen(true);
+                    else {
+                        const now=performance.now();
+                        if(now<exitDeadline.current){
+                            clearExit();
+                            return 'exit';
+                        }
+                        exitDeadline.current=now+2000;
+                        setExitHint(exitDeadline.current);
+                        return true;
+                    }
+                    clearExit();
                     return true;
                 };
-                return ()=>{delete window.akkarBack;};
+                return ()=>{
+                    delete window.akkarBack;
+                    window.removeEventListener('pagehide',clearExit);
+                    document.removeEventListener('visibilitychange',clearExit);
+                    document.removeEventListener('pointerdown',clearExit,true);
+                };
 `+s.slice(end);
-s=s.replace('mobileBackStateRef.current = {','mobileBackStateRef.current = { readingArticle, isAppSettingsOpen,')
+s=s.replace('{renderSidebarContents(true)}',`{renderSidebarContents(true)}
+                                {exitHint && <div role="status" style={{position:'fixed',bottom:80,left:'50%',transform:'translateX(-50%)',width:'max-content',maxWidth:'90vw',textAlign:'center',background:'#10243b',color:'white',border:'1px solid #79c7ce',borderRadius:18,padding:'10px 16px',fontSize:14,pointerEvents:'none'}}>Trykk tilbake én gang til for å avslutte</div>}`)
+ .replace('mobileBackStateRef.current = {','mobileBackStateRef.current = { readingArticle, isAppSettingsOpen,')
  .replace("if ('serviceWorker' in navigator && window.isSecureContext)",'if(false)')
  .replace("const blob = new Blob([xmlContent]", "return nativeAction('export',xmlContent); const blob = new Blob([xmlContent]")
  .replace('const exportOPML = () => {',`const exportOPML = () => {

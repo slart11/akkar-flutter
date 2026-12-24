@@ -68,7 +68,13 @@ public final class MainActivity extends FlutterActivity {
       return;
     }
     pendingBack = false;
-    active.evaluateJavascript("window.akkarBack?.()", null);
+    WebView reader = active;
+    reader.evaluateJavascript("window.akkarBack?.()", value -> {
+      if (reader != active || !readerReady || isFinishing() || isDestroyed()) return;
+      if ("\"exit\"".equals(value)) {
+        finish();
+      }
+    });
   }
 
   @Override protected void onNewIntent(Intent intent){
