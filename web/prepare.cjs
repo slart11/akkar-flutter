@@ -20,7 +20,7 @@ s=s.slice(0,start)+`            useEffect(() => {
                     else if(s.isShortcutsOpen)setIsShortcutsOpen(false);
                     else if(s.showReadLaterOnly)setShowReadLaterOnly(false);
                     else if(s.ttsExpanded)setTtsState(prev=>({...prev,expanded:false}));
-                    else if(s.isMenuOpen)setIsMenuOpen(false);
+                    else if(!s.isMenuOpen)setIsMenuOpen(true);
                     else return false;
                     return true;
                 };
