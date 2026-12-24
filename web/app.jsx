@@ -6173,7 +6173,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 title="Innstillinger"
                                 aria-label="Innstillinger"
                             >
-                                <NauticalIcon name="helm" className="w-6 h-6 shrink-0 transition-transform duration-300 group-hover:rotate-45" />
+                                <NauticalIcon name="helm" className="w-8 h-8 shrink-0 transition-transform duration-300 group-hover:rotate-45" />
                                 <span>Innstillinger</span>
                             </button>
                         </div>
@@ -7432,7 +7432,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             >
                                 <div className="flex items-center justify-between">
                                     <h3 className="font-bold text-base flex items-center gap-2">
-                                        <NauticalIcon name="helm" className="w-5 h-5" />
+                                        <NauticalIcon name="helm" className="w-7 h-7" />
                                         Innstillinger
                                     </h3>
                                     <button
@@ -8762,10 +8762,15 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             };
             if (name === 'helm') {
                 return (
-                    <svg {...common}>
-                        <circle cx="12" cy="12" r="7" />
-                        <circle cx="12" cy="12" r="2.2" />
-                        <path d="M12 2.2v2.8M12 19v2.8M2.2 12H5M19 12h2.8M5.1 5.1l2 2M16.9 16.9l2 2M18.9 5.1l-2 2M7.1 16.9l-2 2" />
+                    <svg {...common} viewBox="0 0 48 48" data-helm="">
+                        <circle cx="24" cy="24" r="14.7" strokeWidth="3.8" />
+                        {Array.from({length:8},(_,i)=>(
+                            <g key={i} transform={`rotate(${i*45} 24 24)`}>
+                                <path d="M24 5.5V20" strokeWidth="2.6" />
+                                <path d="M24 6V3" strokeWidth="4.4" />
+                            </g>
+                        ))}
+                        <circle cx="24" cy="24" r="4.4" strokeWidth="3.2" />
                     </svg>
                 );
             }
@@ -9208,6 +9213,10 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             const shareActionButtonRef = useRef(null);
             const saveActionButtonRef = useRef(null);
             const gearBallRef = useRef(null);
+            const gearRailRef = useRef(null);
+            const gearHeight = useRef(108);
+            const gearWidth = useRef(112);
+            const gearLimit = useRef(36);
             const activeSwipeActionRef = useRef(null);
             const swipeFrameRef = useRef(null);
             const pendingSwipeXRef = useRef(0);
@@ -9288,27 +9297,23 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                 setSwipeActionActive(nextAction);
 
-                if (gearBallRef.current) {
-                    // Kulen glir vannrett mot sporet og snapper fast med fjærende effekt
-                    // på det aktive punktet (øverst = Dele, midt = Lyd, nederst = Les senere).
-                    const isGearEngaged = clamped <= GEAR_ENGAGE_X;
-                    const trackPull = isGearEngaged
-                        ? 1
-                        : Math.min(1, Math.abs(Math.min(0, clamped)) / Math.abs(GEAR_ENGAGE_X));
-                    const ballX = Math.round((1 - trackPull) * 112);
-                    const trackHeight = gearBallRef.current.parentElement?.clientHeight || 120;
-                    const snapOffset = Math.max(24, Math.round(trackHeight * 0.28));
-                    let ballY = 0;
-                    if (isGearEngaged) {
-                        if (nextAction === 'share') ballY = -snapOffset;
-                        else if (nextAction === 'save') ballY = snapOffset;
-                        else ballY = 0;
-                    }
-                    const ballScale = isGearEngaged ? 1.18 : 1;
-                    gearBallRef.current.style.transition = (animate || isGearEngaged)
-                        ? 'transform 140ms cubic-bezier(0.34, 1.56, 0.64, 1)'
-                        : 'none';
-                    gearBallRef.current.style.transform = `translate3d(${ballX}px, ${ballY}px, 0) scale(${ballScale})`;
+                const rail = gearRailRef.current;
+                const ball = gearBallRef.current;
+                if (rail && ball) {
+                    // The rail rides above the moving card, even before the actions are exposed.
+                    const pull = Math.max(0, -clamped);
+                    const travel = Math.min(pull, gearWidth.current);
+                    const step = Math.min(gearLimit.current, gearHeight.current / (onSpeak ? 3 : 4));
+                    const vertical = clamped <= GEAR_ENGAGE_X ? gearVerticalRef.current : 0;
+                    const y = onSpeak
+                        ? Math.max(-step, Math.min(step, vertical * step / (GEAR_SHIFT_Y * 1.35)))
+                        : (nextAction === 'save' ? step : nextAction === 'share' ? -step : 0);
+                    const angle = prefs.motion ? 0 : (y - pull) * 180 / (Math.PI * 20);
+                    rail.style.opacity = pull > 0 ? '1' : '0';
+                    rail.style.transition = animate && !prefs.motion ? 'transform 145ms ease-out, opacity 120ms ease-out' : 'none';
+                    rail.style.transform = `translate3d(${-travel}px,-50%,0)`;
+                    ball.style.transition = animate && !prefs.motion ? 'transform 145ms ease-out' : 'none';
+                    ball.style.transform = `translate3d(0,${y}px,0) rotate(${angle}deg)`;
                 }
             };
 
@@ -9350,7 +9355,9 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             const handleTouchStart = (e) => {
                 if(!prefs.swipe)return;
                 if (e.touches?.length !== 1) return;
-
+                gearHeight.current = gearRailRef.current?.clientHeight || 108;
+                gearLimit.current = Math.max(0, ((swipeCardRef.current?.clientHeight || 108) - 48) / 2);
+                gearWidth.current = Math.max(0, Math.min(112,(swipeCardRef.current?.clientWidth || 160)-48));
                 touchStart.current = {
                     x: e.touches[0].clientX,
                     y: e.touches[0].clientY,
@@ -9423,7 +9430,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     touchStart.current = null;
                     return;
                 }
-
+                if (swipeFrameRef.current) {
+                    cancelAnimationFrame(swipeFrameRef.current);
+                    swipeFrameRef.current = null;
+                    renderSwipePosition(pendingSwipeXRef.current);
+                }
                 if (activeSwipeActionRef.current === 'read') {
                     onToggleRead?.();
                 } else if (activeSwipeActionRef.current === 'speak') {
@@ -9484,39 +9495,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                     <div
                         ref={swipeRightActionRef}
-                        className="absolute inset-y-0 right-0 w-40 flex items-center overflow-hidden"
+                        className="absolute inset-y-0 right-0 w-40 flex items-center justify-end overflow-hidden"
                         style={{ opacity: swipeX < 0 ? 1 : 0, backgroundColor: '#5f0928' }}
                     >
-                        {/* Tegnet girspor: vannrett spor fra høyre inn til loddrett stoppspor med 3 punkter + kule */}
-                        <div className="relative w-12 h-[96px] shrink-0 flex items-center justify-center pointer-events-none">
-                            {/* Vannrett spor fra midtpunktet til høyre */}
-                            <div className="absolute left-6 right-0 top-1/2 -translate-y-1/2 h-[2.5px] rounded-full bg-white/30"></div>
-                            {/* Loddrett spor mellom topp- og bunnpunkt */}
-                            <div className="absolute left-6 -translate-x-1/2 top-[22%] bottom-[22%] w-[2.5px] rounded-full bg-white/30"></div>
-                            {/* 3 faste stoppunkter langs sporet */}
-                            <span className="absolute left-6 -translate-x-1/2 -translate-y-1/2 top-[22%] w-2 h-2 rounded-full bg-white/45"></span>
-                            <span className="absolute left-6 -translate-x-1/2 -translate-y-1/2 top-1/2 w-2.5 h-2.5 rounded-full bg-white/60"></span>
-                            <span className="absolute left-6 -translate-x-1/2 -translate-y-1/2 top-[78%] w-2 h-2 rounded-full bg-white/45"></span>
-                            {/* Synlig kråkebolle-kule som følger fingeren langs sporet */}
-                            <div
-                                ref={gearBallRef}
-                                aria-hidden="true"
-                                className="relative z-10 w-5 h-5 bg-[#f0cf74] drop-shadow-[0_0_8px_rgba(240,207,116,0.9)] select-none"
-                                style={{
-                                    transform: 'translate3d(112px, 0, 0)',
-                                    WebkitMaskImage: 'url(./sea-urchin-icon.png?v=45)',
-                                    maskImage: 'url(./sea-urchin-icon.png?v=45)',
-                                    WebkitMaskSize: 'contain',
-                                    maskSize: 'contain',
-                                    WebkitMaskRepeat: 'no-repeat',
-                                    maskRepeat: 'no-repeat',
-                                    WebkitMaskPosition: 'center',
-                                    maskPosition: 'center',
-                                }}
-                            ></div>
-                        </div>
-
-                        <div className="flex-1 h-[96px] flex flex-col items-stretch divide-y divide-white/15 rounded-l-lg overflow-hidden">
+                            <div className="flex flex-col items-stretch divide-y divide-white/15 overflow-hidden"
+                                style={{width:112,height:'100%',maxHeight:108}}>
                             <button
                                 ref={shareActionButtonRef}
                                 type="button"
@@ -9526,7 +9509,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     settleSwipePosition(0);
                                     setSwipeActionActive(null);
                                 }}
-                                className="flex-1 text-white flex items-center justify-start gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
+                                className="flex-1 text-white flex items-center justify-end gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
                                 style={{ backgroundColor: ACTION_RED, WebkitTapHighlightColor: 'transparent' }}
                                 aria-label="Del artikkel"
                             >
@@ -9544,7 +9527,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         settleSwipePosition(0);
                                         setSwipeActionActive(null);
                                     }}
-                                    className="flex-1 text-white flex items-center justify-start gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
+                                    className="flex-1 text-white flex items-center justify-end gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
                                     style={{ backgroundColor: ACTION_RED, WebkitTapHighlightColor: 'transparent' }}
                                     aria-label="Spill av lyd"
                                 >
@@ -9562,7 +9545,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     settleSwipePosition(0);
                                     setSwipeActionActive(null);
                                 }}
-                                className="flex-1 text-white flex items-center justify-start gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
+                                className="flex-1 text-white flex items-center justify-end gap-1.5 text-[11px] font-semibold transition-all duration-100 outline-none focus:outline-none px-2"
                                 style={{ backgroundColor: ACTION_RED, WebkitTapHighlightColor: 'transparent' }}
                                 aria-label={article.starred ? 'Fjern fra Les senere' : 'Lagre i Les senere'}
                             >
@@ -9590,6 +9573,27 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         }}
                     >
                         {children}
+                    </div>
+                    <div ref={gearRailRef} aria-hidden="true" data-urchin-rail=""
+                        style={{position:'absolute',pointerEvents:'none',right:0,top:'50%',zIndex:14,
+                            width:48,height:'100%',maxHeight:108,opacity:0,transform:'translate3d(0,-50%,0)',
+                            display:'flex',alignItems:'center',justifyContent:'center',
+                            background:'linear-gradient(90deg,transparent,#210d27e6 25%,#210d27e6 75%,transparent)'}}>
+                        <div style={{position:'absolute',width:3,height:onSpeak?'66.667%':'50%',background:'#ffe5b88c'}}/>
+                        {(onSpeak?[1/6,1/2,5/6]:[1/4,3/4]).map(stop=>
+                            <i key={stop} style={{position:'absolute',top:(100*stop)+'%',marginTop:-3,
+                                width:6,height:6,borderRadius:'50%',background:'#ffefc2'}}/>)}
+                        <div ref={gearBallRef} style={{width:46,height:46,position:'relative',flexShrink:0}}>
+                            <svg viewBox="0 0 64 64" width="100%" height="100%" fill="none">
+                                <circle cx="32" cy="32" r="31" fill="#170c22" stroke="#ffdb80" strokeWidth="1.5"/>
+                                <path fill="#ffda70" d="M32 1 L36 14 43 5 43 17 53 10 48 22 61 20 51 28 63 33 50 36 59 45 47 43 52 55 41 48 42 60 35 51 31 63 28 50 20 59 21 47 10 54 16 42 3 44 14 36 1 31 14 28 5 19 17 21 12 9 23 16 22 4 29 14Z"/>
+                                <circle cx="32" cy="32" r="18" fill="#ffab29" stroke="#fff4b0" strokeWidth="2"/>
+                                <circle cx="32" cy="32" r="14" fill="#63305c"/>
+                                <path stroke="#ffe99f" strokeWidth="3" strokeLinecap="round" d="M32 22v5m-10 2 5 2m-1 9 3-4m9 4-3-4m7-7-5 2"/>
+                                <circle cx="32" cy="32" r="3" fill="#fff5c4"/>
+                                <circle cx="21" cy="19" r="5" fill="#62f5eb" stroke="#25112d" strokeWidth="2"/>
+                            </svg>
+                        </div>
                     </div>
                 </div>
             );
