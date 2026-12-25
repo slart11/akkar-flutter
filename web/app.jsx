@@ -6270,7 +6270,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 title="Innstillinger"
                                 aria-label="Innstillinger"
                             >
-                                <NauticalIcon name="helm" className="w-8 h-8 shrink-0 transition-transform duration-300 group-hover:rotate-45" />
+                                <NauticalIcon name="helm" className="w-8 h-8 shrink-0" />
                                 <span>Innstillinger</span>
                             </button>
                         </div>
@@ -8808,15 +8808,15 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             };
             if (name === 'helm') {
                 return (
-                    <svg {...common} viewBox="0 0 48 48" data-helm="">
-                        <circle cx="24" cy="24" r="14.7" strokeWidth="3.8" />
+                    <svg {...common} viewBox="0 0 64 64" data-helm="" stroke="none" fill="currentColor">
+                        <circle cx="32" cy="32" r="20" fill="none" stroke="currentColor" strokeWidth="4.4" />
                         {Array.from({length:8},(_,i)=>(
-                            <g key={i} transform={`rotate(${i*45} 24 24)`}>
-                                <path d="M24 5.5V20" strokeWidth="2.6" />
-                                <path d="M24 6V3" strokeWidth="4.4" />
+                            <g key={i} transform={`rotate(${i*45} 32 32)`}>
+                                <path d="M30 11V8C30 6 28.8 5.4 28.8 3.6a3.2 3.2 0 0 1 6.4 0C35.2 5.4 34 6 34 8v3Z"/>
+                                <path d="M29.6 13h4.8v2.4h-1c0 2.7.55 4 .55 5.6l-.6 6h-2.7l-.6-6c0-1.6.55-2.9.55-5.6h-1Z"/>
                             </g>
                         ))}
-                        <circle cx="24" cy="24" r="4.4" strokeWidth="3.2" />
+                        <circle cx="32" cy="32" r="5.1" fill="none" stroke="currentColor" strokeWidth="4" />
                     </svg>
                 );
             }
