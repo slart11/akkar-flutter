@@ -1267,36 +1267,133 @@ function readerColors(p){
 function readerStyle(p){
   return {fontFamily:p.font,fontSize:p.size+'px',lineHeight:p.leading,textAlign:p.align,overflowWrap:'anywhere'};
 }
-function ReaderOptions({prefs:p,update}){
+const settingsSections = {
+  start:['filter-compass','Startside og intervaller'],
+  order:['folder-wave','Sortering, bilder og søk'],
+  readOpen:['read-wave-check','Merking, rulling og angrefrist'],
+  font:['shell-pearl','Nettleser, skrift og bakgrunn'],
+  counts:['anglerfish-light-on','Uleste saker, tema og animasjoner'],
+  pull:['waves-menu','Sveip, zoom og vibrasjon'],
+};
+function SettingsIcon({name}){
+  const src='url(./'+name+(name.startsWith('anglerfish')?'':'-icon')+'.png)';
+  return <span aria-hidden="true" className="ak-glyph" style={{WebkitMaskImage:src,maskImage:src}}/>;
+}
+function ReaderOptions({prefs:p,update,external,setExternal,backups,close}){
   const [query,setQuery]=useState('');
+  const [expanded,expand]=useState('');
+  const list=useRef(null);
   const q=query.trim().toLocaleLowerCase('nb-NO');
-  const groups=preferenceGroups.map(([name,rows])=>[name,rows.filter(([,label,,opts,hint])=>
-    [name,label,hint,...Object.values(opts||{})].join(' ').toLocaleLowerCase('nb-NO').includes(q))]).filter(([,rows])=>rows.length);
-  return <div className="reader-options">
+  const match=(...words)=>words.join(' ').toLocaleLowerCase('nb-NO').includes(q);
+  const groups=preferenceGroups.map(([name,rows])=>{
+    const id=rows[0][0];
+    const [icon,description]=settingsSections[id];
+    const options=id==='font'?
+      [['browser','Åpne i ekstern nettleser',false,null,'Slå av for å bruke skrift og bakgrunn fra Akkar.'],...rows]:rows;
+    const results=options.filter(([,label,,opts,hint])=>
+      match(name,label,hint,...Object.values(opts||{})) || (id==='counts'&&label.includes('tema')&&match('mørk modus lys modus')) ||
+      (id==='pull'&&label.includes('fingre')&&match('zoom')));
+    return {name,id,icon,description,results};
+  }).filter(g=>g.results.length);
+  const backupError=!!React.Children.toArray(backups?.props?.children).find(child=>child.props?.role==='alert');
+  const backup=backupError||match('sikkerhetskopier sikkerhetskopi ta kopi nå gjenopprett abonnementer filtre lagring backup');
+  const check=match('se etter oppdateringer appversjon ny versjon');
+  const reset=match('tilbakestill lesevalg standardvalg nullstill');
+  React.useLayoutEffect(()=>{
+    const root=list.current;
+    root.scrollTop=0;
+    if(expanded&&!q){
+      const row=root.querySelector('[aria-expanded="true"]');
+      if(row)root.scrollTop=row.getBoundingClientRect().top-root.getBoundingClientRect().top-6;
+    }
+  },[q,expanded]);
+  const heading=(id,icon,title,description,open)=>(
+    <button type="button" className="ak-section" aria-expanded={open}
+      onClick={()=>{if(q){setQuery('');expand(id);}else expand(open?'':id);}}>
+      <span className="ak-symbol"><SettingsIcon name={icon}/></span>
+      <span><b>{title}</b><small>{description}</small></span>
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m7 4 6 6-6 6"/></svg>
+    </button>);
+  return <div className="ak-dim" onClick={close}>
     <style>{`
-      .reader-options{font-size:14px;line-height:1.4}
-      .reader-options details,.reader-options input[type=search]{width:100%;border:1px solid #8395a84d;border-radius:12px;margin-bottom:8px}
-      .reader-options summary{padding:14px 12px;font-weight:600;cursor:pointer}
-      .reader-options label{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;padding:10px 12px;min-height:48px;border-top:1px solid #8395a833}
-      .reader-options label>span{flex:1 1 119px}
-      .reader-options small{display:block;opacity:.8;font-size:12px;margin-top:4px}
-      .reader-options select,.reader-options input[type=search]{color:inherit;background:transparent;padding:9px;font-size:14px;max-width:100%}
-      .reader-options select{border:1px solid #8395a877;border-radius:8px}
-      .reader-options option{background:white;color:#17202a}
-      .reader-options input[type=checkbox]{width:20px;height:20px;accent-color:#167d89}
+      .ak-dim{position:fixed;inset:0;background:#031020a8;z-index:80;display:grid;place-items:center;padding:12px}
+      .ak-settings{--paper:#fff;--ink:#152d40;--muted:#526577;--accent:#086678;--wash:#e9f5f6;--rule:#d9e3e9;--off:#8798a6;color-scheme:light;color:var(--ink);background:var(--paper);width:min(100%,460px);height:min(92vh,800px);height:min(92dvh,800px);min-width:0;display:flex;flex-direction:column;border-radius:20px;overflow:hidden;font-size:14px;line-height:1.35;box-shadow:0 12px 60px #0004}
+      .dark .ak-settings{--paper:#101e30;--ink:#f0f6ff;--muted:#b2c2d6;--accent:#91e1dc;--wash:#1a3748;--rule:#2a3c51;--off:#65778c;color-scheme:dark}
+      .ak-head{padding:8px 16px 12px;border-bottom:1px solid var(--rule)}
+      .ak-head header,.ak-head h3,.ak-search,.ak-row,.ak-action{display:flex;align-items:center;gap:10px}
+      .ak-head header,.ak-row{justify-content:space-between}
+      .ak-head h3{font-size:19px;font-weight:700;letter-spacing:-.35px}
+      .ak-head button{color:var(--accent);font-weight:650;min-height:44px}
+      .ak-search{border-radius:12px;background:var(--wash);padding:0 12px;color:var(--accent)}
+      .ak-search input{flex:1;width:0;min-width:0;border:0;background:transparent;color:var(--ink);font-size:16px;height:42px;outline:none}
+      .ak-search:focus-within{outline:2px solid var(--accent)}
+      .ak-search input::placeholder{color:var(--muted);font-size:14px}
+      .ak-list{overflow-y:auto;overscroll-behavior:contain;padding:0 16px 18px;min-height:0;flex:1}
+      .ak-settings small{display:block;font-size:12px;color:var(--muted);font-weight:400;margin-top:2px}
+      .ak-glyph{display:block;flex:none;width:24px;height:24px;background:currentColor;-webkit-mask-size:contain;mask-size:contain;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center}
+      .ak-symbol{background:var(--wash);color:var(--accent);width:38px;height:38px;display:grid;place-items:center;border-radius:12px}
+      .ak-section{display:grid;grid-template-columns:38px minmax(0,1fr) 18px;gap:12px;align-items:center;width:100%;text-align:left;min-height:62px;padding:8px 0}
+      .ak-section b{font-size:15px;font-weight:650}
+      .ak-section svg{color:var(--muted)}
+      .ak-section[aria-expanded=true] svg{transform:rotate(90deg)}
+      .ak-section[aria-expanded=true] .ak-symbol{background:var(--accent);color:var(--paper)}
+      .ak-group,.ak-action{border-bottom:1px solid var(--rule)}
+      .ak-options{background:var(--wash);border-radius:14px;margin:0 0 12px;padding:0 12px;overflow:hidden}
+      .ak-row{padding:12px 0;cursor:pointer;min-height:50px}
+      .ak-row+.ak-row{border-top:1px solid var(--rule)}
+      .ak-row span{min-width:0;overflow-wrap:anywhere}
+      .ak-row input{appearance:none;-webkit-appearance:none;flex:none;width:40px;height:24px;border-radius:14px;background:var(--off);padding:3px;cursor:pointer}
+      .ak-row input:before{content:"";display:block;background:white;width:18px;height:18px;border-radius:50%;box-shadow:0 1px 2px #0003}
+      .ak-row input:checked{background:#08796f}
+      .ak-row input:checked:before{transform:translateX(16px)}
+      .ak-row.ak-choice{flex-wrap:wrap;gap:6px 10px}
+      .ak-choice span{flex:1 1 104px}
+      .ak-settings select{max-width:100%;min-width:0;background:var(--paper);color:var(--ink);border:1px solid var(--rule);border-radius:9px;padding:9px 6px;font-size:14px}
+      .ak-list section{border:none;font-size:13px;line-height:1.5;padding:0 0 14px}
+      .ak-list section h4{display:none}
+      .ak-list section>div{flex-wrap:wrap}
+      .ak-list section button{min-height:44px}
+      .ak-action{color:var(--accent);width:100%;text-align:left;font-weight:600;min-height:52px;padding:0 8px;gap:20px}
+      .ak-action:last-child{border:0;color:var(--muted)}
+      .ak-caption{font-size:11px;font-weight:700;letter-spacing:1.3px;text-transform:uppercase;color:var(--muted);padding:13px 0 3px}
+      @media(max-width:370px){.ak-list{padding-inline:12px}.ak-section{gap:8px}.ak-section b{font-size:14px}.ak-head{padding-inline:12px}}
     `}</style>
-    <input aria-label="Søk i lesevalg" type="search" placeholder="Søk i lesevalg" value={query} onChange={e=>setQuery(e.target.value)}/>
-    {!groups.length&&<p>Ingen treff blant lesevalgene.</p>}
-    {groups.map(([name,rows])=><details key={name+Boolean(q)} open={!!q}>
-      <summary>{name}</summary>
-      {rows.map(([k,label,,opts,hint])=><label key={k}><span>{label}{hint&&<small>{hint}</small>}</span>
-        {opts?<select value={p[k]} onChange={e=>update({...p,[k]:e.target.value})}>
-          {Object.entries(opts).map(([v,t])=><option key={v} value={v}>{t}</option>)}
-        </select>:<input type="checkbox" checked={p[k]} onChange={e=>update({...p,[k]:e.target.checked})}/>}
-      </label>)}
-      {name==='Lesing i Akkar'&&<p style={{padding:14,...readerColors(p),...readerStyle(p)}}>Langs kysten går båtene ut før sola står opp. Slik ser teksten ut når du leser i Akkar.</p>}
-    </details>)}
-    <button type="button" className="w-full py-3" onClick={()=>{if(window.confirm('Tilbakestille lesevalgene i disse seks gruppene? Kilder og lesestatus beholdes.'))update(prefDefaults);}}>Tilbakestill lesevalg</button>
+    <div role="dialog" aria-modal="true" aria-label="Innstillinger" className="ak-settings" onClick={e=>e.stopPropagation()}>
+      <div className="ak-head">
+        <header><h3><NauticalIcon name="helm" className="w-7 h-7"/>Innstillinger</h3>
+          <button type="button" aria-label="Lukk innstillinger" onClick={close}>Ferdig</button></header>
+        <div className="ak-search"><SettingsIcon name="search-spyglass"/>
+          <input type="search" placeholder="Søk i innstillinger" aria-label="Søk i innstillinger" value={query} onChange={e=>setQuery(e.target.value)}/>
+        </div>
+      </div>
+      <div className="ak-list" ref={list}>
+        {!q&&<div className="ak-caption">Lesing og visning</div>}
+        {groups.map(({name,id,icon,description,results})=>{
+          const open=!!q||expanded===id;
+          return <div className="ak-group" key={id}>
+            {heading(id,icon,name,description,open)}
+            {open&&<div className="ak-options">
+              {results.map(([k,label,,opts,hint])=><label className={'ak-row'+(opts?' ak-choice':'')} key={k}>
+                <span>{label}{hint&&<small>{hint}</small>}</span>
+                {opts?<select value={p[k]} onChange={e=>update({...p,[k]:e.target.value})}>
+                  {Object.entries(opts).map(([v,t])=><option key={v} value={v}>{t}</option>)}
+                </select>:<input type="checkbox" role="switch" checked={k==='browser'?external:p[k]}
+                  onChange={e=>k==='browser'?setExternal(e.target.checked):update({...p,[k]:e.target.checked})}/>}
+              </label>)}
+              {id==='font'&&<p style={{padding:12,marginBottom:12,borderRadius:10,...readerColors(p),...readerStyle(p)}}>Langs kysten går båtene ut før sola står opp.</p>}
+            </div>}
+          </div>;
+        })}
+        {!q&&<div className="ak-caption">App og data</div>}
+        {backup&&<div className="ak-group">
+          {heading('backup','treasure-chest','Sikkerhetskopier','Ta en kopi eller gjenopprett',!!q||expanded==='backup')}
+          {(q||expanded==='backup')?backups:backupError&&<p role="alert">Lagring mislyktes. Åpne Sikkerhetskopier for detaljer.</p>}
+        </div>}
+        {check&&<button type="button" className="ak-action" onClick={()=>nativeAction('check','')}><SettingsIcon name="refresh-fish"/>Se etter oppdateringer</button>}
+        {reset&&<button type="button" className="ak-action" onClick={()=>{if(window.confirm('Tilbakestille lesevalgene? Valg av nettleser, kilder og lesestatus beholdes.'))update(prefDefaults);}}><SettingsIcon name="anchor"/>Tilbakestill lesevalg</button>}
+        {!groups.length&&!check&&!reset&&!backup&&<p role="status" style={{padding:'20px 0'}}>Ingen treff. Prøv «skrift», «sveip» eller «kopi».</p>}
+      </div>
+    </div>
   </div>;
 }
 function sortStories(items,order){
@@ -7424,59 +7521,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     )}
 
                     {/* Generelle innstillinger modal */}
-                    {isAppSettingsOpen && (
-                        <div className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4" onClick={() => setIsAppSettingsOpen(false)}>
-                            <div
-                                className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-white dark:bg-darkcard border border-brand-200 dark:border-darkborder rounded-2xl shadow-2xl p-5 space-y-4 text-brand-900 dark:text-brand-100"
-                                onClick={e => e.stopPropagation()}
-                            >
-                                <div className="flex items-center justify-between">
-                                    <h3 className="font-bold text-base flex items-center gap-2">
-                                        <NauticalIcon name="helm" className="w-7 h-7" />
-                                        Innstillinger
-                                    </h3>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsAppSettingsOpen(false)}
-                                        className="p-1.5 rounded-lg hover:bg-brand-100 dark:hover:bg-darksidebar"
-                                        aria-label="Lukk innstillinger"
-                                    >
-                                        <i data-lucide="x" className="w-4 h-4"></i>
-                                    </button>
-                                </div>
-
-                                <div className="space-y-3 text-xs">
-                                    <label className="flex items-start justify-between gap-3 p-3 rounded-xl bg-brand-50/70 dark:bg-darksidebar/70 border border-brand-100 dark:border-darkborder cursor-pointer">
-                                        <div>
-                                            <div className="font-semibold text-sm">Åpne i ekstern nettleser</div>
-                                            <div className="text-[11px] opacity-75 mt-0.5">
-                                                Slå av for å lese i Akkar med egne valg for skrift, bakgrunn og lesefremdrift.
-                                            </div>
-                                        </div>
-                                        <input
-                                            type="checkbox"
-                                            checked={openInExternalBrowser}
-                                            onChange={e => updateOpenInExternalBrowser(e.target.checked)}
-                                            className="mt-0.5 h-4 w-4 accent-brand-600 rounded shrink-0 cursor-pointer"
-                                        />
-                                    </label>
-                                    <button className="w-full rounded-lg border py-3 text-sm font-semibold" onClick={()=>nativeAction('check','')}>Se etter oppdateringer</button>
-                                    <ReaderOptions prefs={prefs} update={setPrefs}/>
-                                    {backups}
-                                </div>
-
-                                <div className="flex justify-end pt-1">
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsAppSettingsOpen(false)}
-                                        className="px-4 py-2 rounded-lg bg-brand-600 hover:bg-brand-700 text-white text-xs font-semibold"
-                                    >
-                                        Ferdig
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    )}
+                    {isAppSettingsOpen && <ReaderOptions prefs={prefs} update={setPrefs} external={openInExternalBrowser}
+                        setExternal={updateOpenInExternalBrowser} backups={backups} close={()=>setIsAppSettingsOpen(false)}/>}
 
                     {/* Innebygd artikkelviser når ekstern nettleser er slått av */}
                     {readingArticle && (
