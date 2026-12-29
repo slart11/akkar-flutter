@@ -4080,7 +4080,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 fromFolderId,
                 toFolderId,
                 toIndex = null,
-                toSidebarSlot = null
+                toSidebarSlot = null,
+                createName = null
             ) => {
                 if (!feedId || !fromFolderId || !toFolderId) return;
 
@@ -4152,6 +4153,10 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     }
 
                     const targetExists = prev.some(folder => folder.id === toFolderId);
+                    if (!targetExists && toFolderId !== UNGROUPED_FOLDER_ID) {
+                        if (!createName) return prev;
+                        prev = [...prev, {id:toFolderId,name:createName,feeds:[]}];
+                    }
 
                     // Første strøm som legges utenfor mapper.
                     if (!targetExists && toFolderId === UNGROUPED_FOLDER_ID) {
@@ -7832,7 +7837,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             onClick={() => setMoveFeedDialog(null)}
                         >
                             <div
-                                className="w-full sm:max-w-sm max-h-[78vh] overflow-hidden rounded-t-3xl sm:rounded-2xl bg-white dark:bg-darkcard border border-brand-100 dark:border-darkborder shadow-2xl"
+                                className="w-full sm:max-w-sm max-h-[78vh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-white dark:bg-darkcard border border-brand-100 dark:border-darkborder shadow-2xl"
                                 onClick={(e) => e.stopPropagation()}
                             >
                                 <div className="px-4 py-3 border-b border-brand-100 dark:border-darkborder bg-brand-50 dark:bg-darksidebar flex items-center gap-3">
@@ -7864,7 +7869,40 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     </button>
                                 </div>
 
-                                <div className="p-2 overflow-y-auto max-h-[62vh]">
+                                <div className="p-2">
+                                    {moveFeedDialog.newName === undefined ? (
+                                        <button type="button" className="w-full px-3 py-3 rounded-lg flex items-center gap-3 text-sm font-semibold text-brand-700 dark:text-brand-100 bg-brand-50 dark:bg-darksidebar"
+                                            onClick={()=>setMoveFeedDialog({...moveFeedDialog,newName:''})}>
+                                            <SettingsIcon name="new-folder-wave"/> Opprett ny mappe
+                                        </button>
+                                    ) : (
+                                        <form className="p-3 rounded-xl bg-brand-50 dark:bg-darksidebar text-sm" onSubmit={e=>{
+                                            e.preventDefault();
+                                            const {newName,feedId,folderId}=moveFeedDialog;
+                                            const name=newName.trim();
+                                            if(!name)return;
+                                            if(folders.some(f=>f.name.trim().toLocaleLowerCase('nb-NO')===name.toLocaleLowerCase('nb-NO')) || name.toLocaleLowerCase('nb-NO')==='uten mappe'){
+                                                setMoveFeedDialog({...moveFeedDialog,error:'Navnet er i bruk. Velg mappen i listen eller skriv et annet navn.'});
+                                                return;
+                                            }
+                                            const id='f-'+Date.now();
+                                            const list=Array.from(document.querySelectorAll('[data-akkar-folder-list]')).find(el=>el.clientHeight);
+                                            if(list)list.dataset.revealFolder=id;
+                                            moveFeedToFolder(feedId,folderId,id,null,null,name);
+                                            setMoveFeedDialog(null);
+                                        }}>
+                                            <label className="block font-semibold">Navn på ny mappe
+                                                <input autoFocus type="text" enterKeyHint="done" value={moveFeedDialog.newName}
+                                                    className="w-full mt-2 px-3 py-2 rounded-lg border bg-white dark:bg-darkcard dark:border-darkborder text-base"
+                                                    onChange={e=>setMoveFeedDialog({...moveFeedDialog,newName:e.target.value,error:null})}/>
+                                            </label>
+                                            {moveFeedDialog.error&&<p role="alert" className="mt-2 text-xs">{moveFeedDialog.error}</p>}
+                                            <div className="mt-2 flex items-center justify-end gap-2" style={{flexWrap:'wrap'}}>
+                                                <button type="button" className="px-3 py-3" onClick={()=>setMoveFeedDialog({...moveFeedDialog,newName:undefined,error:null})}>Avbryt</button>
+                                                <button type="submit" disabled={!moveFeedDialog.newName.trim()} className="px-3 py-3 rounded-lg bg-brand-600 text-white font-semibold" style={{opacity:moveFeedDialog.newName.trim()?1:0.5}}>Opprett og flytt</button>
+                                            </div>
+                                        </form>
+                                    )}
                                     {[
                                         { id: UNGROUPED_FOLDER_ID, name: 'Uten mappe' },
                                         ...folders.filter(folder => folder.id !== UNGROUPED_FOLDER_ID)
