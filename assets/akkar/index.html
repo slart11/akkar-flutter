@@ -150,8 +150,8 @@
             cursor: -webkit-grabbing !important;
         }
         /* Keep the real rows readable. The moving row marks the insertion point. */
-        body { --drop-ink:#00665f; --drop-fill:#d7f5ef; }
-        html.dark body { --drop-ink:#65ede1; --drop-fill:#173d4b; }
+        body { --drop-line:#FFD84D; --drop-fill:#fff4c7; --drop-ink:#151f3c; }
+        html.dark body { --drop-fill:#413a25; --drop-ink:#fff5ce; }
         .akkar-feed-list { min-height:10px; }
         .akkar-between-folders-zone { position:relative; min-height:0; }
         .akkar-sortable-fallback, .akkar-folder-sort-fallback {
@@ -168,7 +168,7 @@
             z-index:9999 !important;
             background:var(--drop-fill) !important;
             color:var(--drop-ink) !important;
-            border:1px solid var(--drop-ink);
+            border:1px solid var(--drop-line) !important;
             border-radius:12px;
             box-shadow:0 4px 12px #0003;
         }
@@ -191,7 +191,7 @@
             opacity:1 !important;
             background:var(--drop-fill) !important;
             color:var(--drop-ink) !important;
-            box-shadow:inset 3px 0 var(--drop-ink);
+            box-shadow:none;
             border-radius:6px;
             z-index:4;
         }
@@ -199,20 +199,33 @@
         [data-akkar-folder-list] .akkar-folder-sort-ghost > .akkar-folder-drag-handle::before {
             content:"";
             position:absolute;
-            top:-2px;
-            left:0;
-            right:0;
+            top:0;
+            left:5px;
+            right:5px;
             height:3px;
             border-radius:3px;
-            background:var(--drop-ink);
+            background:var(--drop-line);
             pointer-events:none;
         }
         .akkar-folder-sort-ghost > .akkar-folder-contents {
-            box-shadow:inset 2px 0 var(--drop-ink);
+            box-shadow:inset 2px 0 var(--drop-line);
         }
         body.akkar-sortable-dragging .akkar-folder-drop-visual:has(.akkar-sortable-ghost) > .akkar-folder-drag-handle {
-            outline:1px solid var(--drop-ink);
-            outline-offset:-1px;
+            outline:2px solid var(--drop-line);
+            outline-offset:-2px;
+        }
+        .akkar-folder-sort-fallback > .akkar-folder-drag-handle {
+            background:transparent !important;
+            color:inherit !important;
+            padding:0 !important;
+        }
+        :is(.akkar-sortable-ghost, .akkar-sortable-fallback) > button,
+        :is(.akkar-folder-sort-ghost, .akkar-folder-sort-fallback) > .akkar-folder-drag-handle .truncate {
+            color:var(--drop-ink) !important;
+            transition:none !important;
+        }
+        :is(.akkar-folder-sort-ghost, .akkar-folder-sort-fallback) > .akkar-folder-drag-handle .akkar-folder-icon {
+            background:var(--drop-ink) !important;
         }
         .akkar-folder-icon {
             background: #151F3C;
@@ -223,13 +236,13 @@
         }
 
         /* Trykk-og-hold skal gjøre elementet mørkere, ikke lysere. */
-        .akkar-folder-drag-handle:active,
-        .akkar-feed-row:active {
+        .akkar-folder-drag-handle:active:where(:not(.akkar-sortable-ghost, .akkar-sortable-fallback, .akkar-folder-sort-ghost > *, .akkar-folder-sort-fallback > *)),
+        .akkar-feed-row:active:where(:not(.akkar-sortable-ghost, .akkar-sortable-fallback, .akkar-folder-sort-ghost > *, .akkar-folder-sort-fallback > *)) {
             background: #c8d6ea !important;
         }
 
-        html.dark .akkar-folder-drag-handle:active,
-        html.dark .akkar-feed-row:active {
+        html.dark .akkar-folder-drag-handle:active:where(:not(.akkar-sortable-ghost, .akkar-sortable-fallback, .akkar-folder-sort-ghost > *, .akkar-folder-sort-fallback > *)),
+        html.dark .akkar-feed-row:active:where(:not(.akkar-sortable-ghost, .akkar-sortable-fallback, .akkar-folder-sort-ghost > *, .akkar-folder-sort-fallback > *)) {
             background: #08132f !important;
         }
 
