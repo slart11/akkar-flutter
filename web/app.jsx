@@ -1454,6 +1454,62 @@ function resumeFilter(folders){
   return null;
 }
 
+        // Track the finger even while it is stationary. The footer temporarily
+        // gives its space to the list so the lower edge is a real drop target.
+        function sidebarEdgeScroll(source) {
+            let stop = () => {};
+            function start(evt) {
+                stop();
+                const list = source.closest('[data-akkar-folder-list]');
+                if (!list) return;
+                const footer = list.nextElementSibling;
+                const previousDisplay = footer?.style.display;
+                if (footer) footer.style.display = 'none';
+                const oldPadding = list.style.paddingBottom;
+                list.style.paddingBottom = '2px';
+                let frame, point, remainder = 0, last = performance.now();
+                const move = e => {
+                    const p = e?.touches?.[0] || e;
+                    if (Number.isFinite(p?.clientY)) point = {x:p.clientX, y:p.clientY};
+                };
+                move(evt.originalEvent);
+                const tick = now => {
+                    if (!list.isConnected || !list.clientHeight) return stop();
+                    const seconds = Math.min(50, Math.max(0, now-last))/1000;
+                    last = now;
+                    const box = list.getBoundingClientRect();
+                    if (point && point.x >= box.left-12 && point.x <= box.right+12) {
+                        const edge = Math.min(108,box.height * 0.38);
+                        const speed = dist => Math.max(0,Math.min(1,1-dist/edge));
+                        const strength = speed(box.bottom-point.y)-speed(point.y-box.top);
+                        if (strength) {
+                            const amount = remainder + seconds * strength * (240+400*Math.abs(strength));
+                            const pixels = Math.trunc(amount);
+                            remainder = amount-pixels;
+                            if (pixels) list.scrollTop += pixels;
+                        } else remainder = 0;
+                    }
+                    frame = requestAnimationFrame(tick);
+                };
+                const moves = ['touchmove','pointermove','mousemove'];
+                const ends = ['touchend','touchcancel','pointerup','mouseup','pagehide'];
+                stop = () => {
+                    cancelAnimationFrame(frame);
+                    window.removeEventListener('blur',stop);
+                    moves.forEach(type=>window.removeEventListener(type,move,true));
+                    ends.forEach(type=>window.removeEventListener(type,stop,true));
+                    list.style.paddingBottom = oldPadding;
+                    if (footer) footer.style.display = previousDisplay;
+                    stop = () => {};
+                };
+                window.addEventListener('blur',stop);
+                moves.forEach(type=>window.addEventListener(type,move,{capture:true,passive:true}));
+                ends.forEach(type=>window.addEventListener(type,stop,true));
+                frame = requestAnimationFrame(tick);
+            }
+            return {start,stop:()=>stop()};
+        }
+
         function AkkarApp() {
             const [prefs,setPrefs]=useState(loadPreferences);
             const prefRef=useRef(prefs);
@@ -4234,6 +4290,21 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
             };
 
+            // Reopening folders changes the scroll height. Reveal the handle
+            // only after React has committed the new order.
+            React.useLayoutEffect(() => {
+                document.querySelectorAll('[data-akkar-folder-list]').forEach(list=>{
+                    const {revealFolder,revealFeed}=list.dataset;
+                    if (!revealFolder && !revealFeed) return;
+                    delete list.dataset.revealFolder;
+                    delete list.dataset.revealFeed;
+                    const row = revealFolder
+                        ? Array.from(list.children).find(n=>n.dataset.akkarFolderSortId===revealFolder)?.querySelector('.akkar-folder-drag-handle')
+                        : Array.from(list.querySelectorAll('[data-akkar-feed-id]')).find(n=>n.dataset.akkarFeedId===revealFeed);
+                    if (row) row.scrollIntoView({block:'nearest',behavior:'instant'});
+                });
+            },[folders]);
+
             const reorderFolders = (folderId, newIndex) => {
                 if (!folderId || !Number.isInteger(newIndex)) return;
 
@@ -4258,7 +4329,10 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     document.querySelectorAll('[data-akkar-folder-list="true"]')
                 ).filter(el => el.getClientRects().length > 0);
 
-                const instances = lists.map(el => new window.Sortable(el, {
+                const instances = lists.map(el => {
+                    const edge = sidebarEdgeScroll(el);
+                    const sortable = new window.Sortable(el, {
+                    group: {name:'akkar-folders',pull:false,put:false},
                     draggable: '[data-akkar-folder-sort-id]',
                     handle: '.akkar-folder-drag-handle',
                     animation: 170,
@@ -4275,16 +4349,14 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     delay: 450,
                     touchStartThreshold: 8,
 
-                    scroll: el,
-                    scrollSensitivity: 80,
-                    scrollSpeed: 14,
-                    bubbleScroll: true,
-                    forceAutoScrollFallback: true,
-                    onStart: () => {
+                    scroll: false,
+                    onStart: (evt) => {
+                        edge.start(evt);
                         setContextMenu(null);
                         document.body.classList.add('akkar-folder-sort-dragging');
                     },
                     onEnd: (evt) => {
+                        edge.stop();
                         document.body.classList.remove('akkar-folder-sort-dragging');
 
                         const item = evt.item;
@@ -4293,9 +4365,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         const oldIndex = Number.isInteger(evt.oldDraggableIndex)
                             ? evt.oldDraggableIndex
                             : evt.oldIndex;
-                        const newIndex = Number.isInteger(evt.newDraggableIndex)
-                            ? evt.newDraggableIndex
-                            : evt.newIndex;
+                        const newIndex = Array.from(parent.querySelectorAll('[data-akkar-folder-sort-id]')).indexOf(item);
 
                         // Sortable flytter DOM-en først. Gjenopprett gammel DOM-rekkefølge,
                         // og la deretter React gjøre den faktiske flyttingen via state.
@@ -4317,12 +4387,15 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 }
                             }
 
-                            if (folderId && Number.isInteger(newIndex)) {
+                            if (folderId && newIndex >= 0) {
+                                parent.dataset.revealFolder=folderId;
                                 reorderFolders(folderId, newIndex);
                             }
                         }, 0);
                     }
-                }));
+                    });
+                    return {destroy(){edge.stop();sortable.destroy();}};
+                });
 
                 return () => {
                     instances.forEach(instance => instance.destroy());
@@ -8335,11 +8408,13 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 const el = feedListRef.current;
                 if (!el || !window.Sortable) return;
 
+                const edge = sidebarEdgeScroll(el);
                 const sortable = new window.Sortable(el, {
+                    scroll: false,
                     group: {
                         name: 'akkar-feeds',
                         pull: true,
-                        put: true
+                        put: ['akkar-feeds']
                     },
                     draggable: '[data-akkar-feed-id]',
                     animation: 170,
@@ -8353,7 +8428,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     delayOnTouchOnly: true,
                     delay: 120,
                     touchStartThreshold: 4,
-                    onStart: () => {
+                    onStart: (evt) => {
+                        edge.start(evt);
                         suppressFeedClick.current = true;
                         clearUngroupedDropActive();
                         onOpenContextMenu?.(null);
@@ -8372,6 +8448,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         return true;
                     },
                     onEnd: (evt) => {
+                        edge.stop();
                         clearUngroupedDropActive();
                         document.body.classList.remove('akkar-sortable-dragging');
 
@@ -8415,6 +8492,8 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                             }
 
                             if (feedId && fromFolderId && toFolderId) {
+                                const list = evt.to.closest('[data-akkar-folder-list]');
+                                if(list) list.dataset.revealFeed=feedId;
                                 moveFeedRef.current?.(
                                     feedId,
                                     fromFolderId,
@@ -8433,6 +8512,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                 return () => {
                     clearUngroupedDropActive();
+                    edge.stop();
                     sortable.destroy();
                 };
             }, [folder.id, ungroupedSlot, isOpen]);
