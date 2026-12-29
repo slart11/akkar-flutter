@@ -512,6 +512,36 @@ const { useState, useEffect, useMemo, useRef } = React;
             return `art-${feedId}-${(hash >>> 0).toString(36)}`;
         };
 
+        function youtubePoster(url) {
+            if (!/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(url)) return '';
+            try {
+                const u = new URL(url);
+                const parts = u.pathname.split('/');
+                const id = /(^|\.)youtu\.be$/i.test(u.hostname) ? parts[1]
+                    : parts[1] === 'watch' ? u.searchParams.get('v')
+                    : ['shorts','live','embed','v'].includes(parts[1]) ? parts[2] : '';
+                return /^[\w-]{11}$/.test(id || '') ? 'https://i.ytimg.com/vi/' + id + '/hqdefault.jpg' : '';
+            } catch { return ''; }
+        }
+
+        function repairVideoImage(article) {
+            const src = article.imageUrl;
+            if (typeof src === "string" && src && src !== APP_LOGO && !src.includes('placehold.co') &&
+                !/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(src)) return article;
+            const poster = youtubePoster(article.url);
+            return poster ? {...article, imageUrl:poster} : article;
+        }
+
+        function imageFailed(img, article) {
+            const poster = youtubePoster(article.url);
+            if (poster) {
+                const alternate = poster.replace('i.ytimg.com','img.youtube.com');
+                if (img.src === alternate) img.src = APP_LOGO;
+                else if (img.src === poster) img.src = alternate;
+                else if (img.src !== APP_LOGO) img.src = poster;
+            } else if (img.src !== APP_LOGO) img.src = APP_LOGO;
+        }
+
         const parseRssXml = (rawText, feedId, feedTitle) => {
             if (!rawText || typeof rawText !== 'string') return [];
 
@@ -561,7 +591,11 @@ const { useState, useEffect, useMemo, useRef } = React;
 
                     let pubDate = getTagText(['pubDate', 'published', 'updated', 'dc\\:date', 'date']) || new Date(Date.now() - idx * 1800000).toISOString();
 
-                    let imageUrl = '';
+                    // Atom exposes namespaced Media RSS tags by local name in Chromium.
+                    const thumbnail = Array.from(item.getElementsByTagNameNS('*','thumbnail'))
+                        .map(el => el.getAttribute('url') || '')
+                        .find(src => /^https?:\/\//i.test(src));
+                    let imageUrl = thumbnail || youtubePoster(url);
 
                     // RSS-feeder bruker flere ulike felter for artikkelbilder.
                     // Tek.no bruker ikke nødvendigvis bare enclosure/media:content,
@@ -576,6 +610,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     ];
 
                     for (const selector of imageCandidates) {
+                        if (imageUrl) break;
                         const elements = Array.from(item.querySelectorAll(selector));
 
                         for (const element of elements) {
@@ -584,7 +619,7 @@ const { useState, useEffect, useMemo, useRef } = React;
 
                             // For enclosure: hopp over lyd/video når MIME-type er kjent.
                             if (
-                                selector === 'enclosure' &&
+                                (selector === 'enclosure' || element.localName === 'content') &&
                                 type &&
                                 !type.startsWith('image/')
                             ) {
@@ -592,7 +627,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                             }
 
                             if (
-                                selector === 'media\\:content' &&
+                                (selector === 'media\\:content' || element.localName === 'content') &&
                                 medium &&
                                 medium !== 'image'
                             ) {
@@ -1453,7 +1488,7 @@ function resumeFilter(folders){
                         const parsed = JSON.parse(saved);
                         if (parsed && parsed.length > 0) {
                             return parsed.map(article => ({
-                                ...article,
+                                ...repairVideoImage(article),
                                 summary: cleanRssSummary(article.summary || article.content || '')
                             }));
                         }
@@ -2653,7 +2688,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     if (!feedGroups[article.feedId]) {
                         feedGroups[article.feedId] = [];
                     }
-                    feedGroups[article.feedId].push(article);
+                    feedGroups[article.feedId].push(repairVideoImage(article));
                 });
 
                 return Object.values(feedGroups)
@@ -7572,7 +7607,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     )}
                                     {prefs.photo && online && readingArticle.imageUrl && readingArticle.imageUrl !== APP_LOGO && (
                                         <img
-                                            src={readingArticle.imageUrl}
+                                            src={readingArticle.imageUrl} onError={e=>imageFailed(e.currentTarget,readingArticle)}
                                             onLoad={e=>e.target.parentNode?.onscroll?.()}
                                             alt=""
                                             className="w-full max-h-72 object-cover rounded-xl border border-brand-100 dark:border-darkborder"
@@ -8173,10 +8208,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                         src={(article.imageUrl && !article.imageUrl.includes('placehold.co')) ? article.imageUrl : APP_LOGO}
                                                         alt=""
                                                         className={`w-full h-full object-cover ${article.read ? 'grayscale opacity-60' : ''}`}
-                                                        onError={(e) => {
-                                                            e.currentTarget.onerror = null;
-                                                            e.currentTarget.src = APP_LOGO;
-                                                        }}
+                                                        onError={e=>imageFailed(e.currentTarget,article)}
                                                     />
                                                 </div>
 
@@ -9150,10 +9182,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                         className={`w-full h-full object-cover group-hover:scale-[1.03] transition-all duration-300 ${
                                             prefs.faded && article.read ? 'grayscale opacity-60' : ''
                                         }`}
-                                        onError={(e) => {
-                                            e.currentTarget.onerror = null;
-                                            e.currentTarget.src = APP_LOGO;
-                                        }}
+                                        onError={e=>imageFailed(e.currentTarget,article)}
                                     />
                                 </div>}
 
@@ -9706,10 +9735,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 loading="lazy"
                                 decoding="async"
                                 className={`absolute inset-0 w-full h-full object-cover ${prefs.faded && article.read ? 'grayscale opacity-65' : ''}`}
-                                onError={(e) => {
-                                    e.currentTarget.onerror = null;
-                                    e.currentTarget.src = APP_LOGO;
-                                }}
+                                onError={e=>imageFailed(e.currentTarget,article)}
                             />
                         </div>}
 
@@ -9822,10 +9848,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         loading="lazy"
                         decoding="async"
                         className={`absolute inset-0 w-full h-full object-cover ${prefs.faded && article.read ? 'grayscale opacity-65' : ''}`}
-                        onError={(e) => {
-                            e.currentTarget.onerror = null;
-                            e.currentTarget.src = APP_LOGO;
-                        }}
+                        onError={e=>imageFailed(e.currentTarget,article)}
                     />}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent"></div>
                     <div className="absolute left-0 right-0 bottom-0 p-4 lg:pr-36">
