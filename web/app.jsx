@@ -402,9 +402,68 @@ const { useState, useEffect, useMemo, useRef } = React;
             return '';
         };
 
-        const getFeedIconUrl = (feed) => {
-            return getFaviconUrl(getFeedSourceWebsite(feed));
+        // Share discovery across subscriptions without sending domains to an icon service.
+        const siteIcons = new Map();
+        const discoverIcons = origin => {
+            if (siteIcons.has(origin)) return siteIcons.get(origin);
+            const request = (async () => {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 6500);
+                try {
+                    const res = await fetch(readerUrl(origin + '/'), {signal:controller.signal});
+                    if (!res.ok) return [];
+                    const template = document.createElement('template');
+                    template.innerHTML = (await res.text()).slice(0, 160000).split(/<\/head>/i)[0];
+                    return Array.from(template.content.querySelectorAll('link[href]'))
+                        .filter(link => /(?:^|\s)(?:icon|apple-touch-icon)(?:\s|$)/i.test(link.rel))
+                        .map(link => safeIcon(link.getAttribute('href'), origin))
+                        .filter(Boolean).slice(0,5);
+                } catch { return []; }
+                finally { clearTimeout(timer); }
+            })();
+            siteIcons.set(origin, request);
+            return request;
         };
+        function safeIcon(value, base) {
+            if (!value) return '';
+            try {
+                const u = new URL(value, base);
+                if (u.protocol === 'http:') u.protocol='https:';
+                if (u.protocol==='https:' && !u.username && !u.password && u.origin!==location.origin) return u.href;
+            } catch {}
+            return '';
+        }
+        function FeedIcon({feed,className}) {
+            const site = safeIcon(getFeedSourceWebsite(feed));
+            const origin = site ? new URL(site).origin : '';
+            const preferred = safeIcon(feed.favicon,site);
+            return <SiteIcon key={origin+'|'+preferred} {...{origin,preferred,className}} title={feed.title}/>;
+        }
+        function SiteIcon({origin,preferred,className,title}) {
+            const tu = /^https:\/\/(?:[\w-]+\.)*tu\.no$/.test(origin);
+            const [urls,setUrls] = useState(()=>[...new Set([
+                tu && 'https://www.tu.no/view-resources/dachser2/public/tu/favicons/favicon-192x192.png',
+                preferred, origin && getFaviconUrl(origin)
+            ].filter(Boolean))]);
+            const [index,setIndex] = useState(0);
+            const [checked,setChecked] = useState(false);
+            useEffect(()=>{
+                if (!origin || index < urls.length || checked) return;
+                let active=true;
+                discoverIcons(origin).then(found=>{
+                    if (!active) return;
+                    setChecked(true);
+                    setUrls(old=>[...new Set([...old,...found,origin+'/favicon.png',origin+'/apple-touch-icon.png'])]);
+                });
+                return ()=>{active=false;};
+            },[origin,index,urls,checked]);
+            if (!urls[index]) return <span aria-hidden="true" className={className}
+                style={{display:'inline-grid',placeItems:'center',background:'#FFD84D',color:'#151F3C',fontSize:10,fontWeight:700}}>
+                {Array.from((title||'?').trim())[0]?.toUpperCase()}
+            </span>;
+            return <img key={urls[index]} src={urls[index]} alt="" draggable="false" referrerPolicy="no-referrer"
+                className={className} onError={()=>setIndex(index+1)}/>;
+        }
 
         const formatTimeAgo = (dateString) => {
             if (!dateString) return '';
@@ -4075,6 +4134,40 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 }
             };
 
+            const [lastMove,setLastMove] = useState(null);
+            useEffect(()=>{
+                if (!lastMove) return;
+                const timer=setTimeout(()=>setLastMove(null),6000);
+                return ()=>clearTimeout(timer);
+            },[lastMove]);
+            const commitMove = (transform,kind,id) => {
+                const before=foldersRef.current;
+                const after=transform(before);
+                if (before===after) return;
+                const position = list => {
+                    const regular=list.filter(f=>f.id!==UNGROUPED_FOLDER_ID);
+                    if (kind==='folder') return regular.findIndex(f=>f.id===id);
+                    const folder=list.find(f=>f.feeds?.some(feed=>feed.id===id));
+                    if (!folder) return null;
+                    const slot = feed => folder.id===UNGROUPED_FOLDER_ID
+                        ? Math.max(0,Math.min(regular.length,Math.round(Number(feed.sidebarSlot)||0))) : 0;
+                    const target=slot(folder.feeds.find(feed=>feed.id===id));
+                    return JSON.stringify([folder.id,target,folder.feeds.filter(feed=>slot(feed)===target).findIndex(feed=>feed.id===id)]);
+                };
+                if (position(before)===position(after)) return;
+                setFolders(current=>current===before ? after : current);
+                setLastMove({before,after,kind,id});
+            };
+            const undoMove = () => {
+                if (!lastMove || folders!==lastMove.after) return;
+                const {before,after,kind,id}=lastMove;
+                const list=Array.from(document.querySelectorAll('[data-akkar-folder-list]')).find(el=>el.clientHeight);
+                if (list) list.dataset[kind==='folder'?'revealFolder':'revealFeed']=id;
+                // Never overwrite a subsequent edit or a sync from another device.
+                setFolders(current=>current===after ? before : current);
+                setLastMove(null);
+            };
+
             const moveFeedToFolder = (
                 feedId,
                 fromFolderId,
@@ -4097,7 +4190,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                 const targetSlot = normalizeSidebarSlot(toSidebarSlot);
 
-                setFolders(prev => {
+                commitMove(prev => {
                     const sourceFolder = prev.find(f => f.id === fromFolderId);
                     const movingFeed = sourceFolder?.feeds?.find(f => f.id === feedId);
                     if (!movingFeed) return prev;
@@ -4233,7 +4326,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                         return folder;
                     });
-                });
+                },'feed',feedId);
 
             };
 
@@ -4313,7 +4406,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
             const reorderFolders = (folderId, newIndex) => {
                 if (!folderId || !Number.isInteger(newIndex)) return;
 
-                setFolders(prev => {
+                commitMove(prev => {
                     const ungrouped = prev.find(folder => folder.id === UNGROUPED_FOLDER_ID) || null;
                     const regular = prev.filter(folder => folder.id !== UNGROUPED_FOLDER_ID);
                     const oldIndex = regular.findIndex(folder => folder.id === folderId);
@@ -4325,7 +4418,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     nextRegular.splice(insertAt, 0, moved);
 
                     return ungrouped ? [ungrouped, ...nextRegular] : nextRegular;
-                });
+                },'folder',folderId);
             };
             useEffect(() => {
                 if (!window.Sortable) return;
@@ -7153,6 +7246,16 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         <NauticalIcon name="anchor" className="w-11 h-11" />
                     </button>
 
+                    {lastMove && folders===lastMove.after && (
+                        <button type="button" onClick={undoMove}
+                            className="fixed rounded-full shadow-2xl text-sm font-semibold"
+                            style={{left:16,bottom:'calc(16px + env(safe-area-inset-bottom, 0px))',zIndex:1000,
+                                padding:'12px 20px',minHeight:46,background:'#FFD84D',color:'#151F3C'}}
+                            aria-live="polite">
+                            <span aria-hidden="true">↶ </span>Angre flytting
+                        </button>
+                    )}
+
                     {undoReadSnapshot && (
                         <button
                             onClick={undoMarkAllRead}
@@ -7972,14 +8075,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 onClick={(e) => e.stopPropagation()}
                             >
                                 <div className="px-4 py-3 border-b border-brand-100 dark:border-darkborder bg-brand-50 dark:bg-darksidebar flex items-center gap-3 sticky top-0 z-10">
-                                    <img
-                                        src={getFeedIconUrl(feedInfoDialog.feed)}
-                                        alt=""
-                                        className="w-9 h-9 rounded-lg object-contain bg-white/80 p-1 shrink-0"
-                                        onError={(e) => {
-                                            e.currentTarget.style.visibility = 'hidden';
-                                        }}
-                                    />
+                                    <FeedIcon feed={feedInfoDialog.feed} className="w-9 h-9 rounded-lg object-contain bg-white/80 p-1 shrink-0"/>
                                     <div className="min-w-0 flex-1">
                                         <h3 className="font-bold text-sm truncate">
                                             {feedInfoDialog.feed.title}
@@ -8725,15 +8821,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                 className={`min-w-0 flex-1 flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs transition-colors ${isFeedActive ? 'text-brand-600 dark:text-brand-400 font-semibold' : 'text-gray-600 dark:text-gray-400'}`}
                                             >
                                                 <div className="flex items-center space-x-2 truncate min-w-0">
-                                                    <img
-                                                        src={getFeedIconUrl(feed)}
-                                                        alt=""
-                                                        draggable="false"
-                                                        className="w-3.5 h-3.5 rounded-md shrink-0 object-contain pointer-events-none"
-                                                        onError={(e) => {
-                                                            e.currentTarget.style.display = 'none';
-                                                        }}
-                                                    />
+                                                    <FeedIcon feed={feed} className="w-3.5 h-3.5 rounded-md shrink-0 object-contain pointer-events-none"/>
                                                     <span className="truncate text-xs sm:text-[13px] font-medium">
                                                         {feed.title}
                                                     </span>
@@ -10303,6 +10391,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     url: result.feedUrl,
                     type: 'rss',
                     sourceUrl: result.discoveredFrom || '',
+                        favicon: result.favicon || '',
                     icon: 'rss'
                 };
 
@@ -10915,14 +11004,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                             key={`${result.feedUrl}-${index}`}
                                                             className="flex items-center gap-2.5 p-2.5 rounded-lg bg-brand-50 dark:bg-darksidebar border border-brand-100 dark:border-darkborder"
                                                         >
-                                                            <img
-                                                                src={result.favicon || getFaviconUrl(result.discoveredFrom || result.feedUrl)}
-                                                                alt=""
-                                                                className="w-6 h-6 rounded-md object-contain shrink-0"
-                                                                onError={(e) => {
-                                                                    e.currentTarget.style.display = 'none';
-                                                                }}
-                                                            />
+                                                            <FeedIcon feed={{...result,url:result.discoveredFrom||result.feedUrl}} className="w-6 h-6 rounded-md object-contain shrink-0"/>
 
                                                             <div className="min-w-0 flex-1">
                                                                 <div className="flex items-center gap-1.5 min-w-0">
@@ -11024,14 +11106,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                     {LANGUAGE_RECOMMENDATIONS.map((rec, i) => (
                                         <div key={i} className="flex justify-between items-center gap-3 p-2.5 bg-brand-50 dark:bg-darksidebar rounded-lg border border-brand-100 dark:border-darkborder">
                                             <div className="flex items-center gap-2.5 min-w-0">
-                                                <img
-                                                    src={getFaviconUrl(rec.url)}
-                                                    alt=""
-                                                    className="w-6 h-6 rounded-md shrink-0 object-contain"
-                                                    onError={(e) => {
-                                                        e.currentTarget.style.display = 'none';
-                                                    }}
-                                                />
+                                                <FeedIcon feed={rec} className="w-6 h-6 rounded-md shrink-0 object-contain"/>
                                                 <div className="min-w-0">
                                                     <div className="text-sm font-semibold truncate">{rec.title}</div>
                                                     <div className="text-xs text-gray-400">{rec.category}</div>
