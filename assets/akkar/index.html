@@ -149,110 +149,71 @@
             cursor: grabbing !important;
             cursor: -webkit-grabbing !important;
         }
-        .akkar-sortable-ghost {
-            opacity: 0.18 !important;
+        /* Keep the real rows readable. The moving row marks the insertion point. */
+        body { --drop-ink:#00665f; --drop-fill:#d7f5ef; }
+        html.dark body { --drop-ink:#65ede1; --drop-fill:#173d4b; }
+        .akkar-feed-list { min-height:10px; }
+        .akkar-between-folders-zone { position:relative; min-height:0; }
+        .akkar-sortable-fallback, .akkar-folder-sort-fallback {
+            position:fixed !important;
+            transform:none !important;
+            top:10px !important;
+            left:10px !important;
+            height:auto !important;
+            max-width:calc(72vw - 20px) !important;
+            margin:0 !important;
+            padding:7px 10px !important;
+            pointer-events:none !important;
+            opacity:1 !important;
+            z-index:9999 !important;
+            background:var(--drop-fill) !important;
+            color:var(--drop-ink) !important;
+            border:1px solid var(--drop-ink);
+            border-radius:12px;
+            box-shadow:0 4px 12px #0003;
         }
-        .akkar-sortable-chosen {
-            opacity: 0.35 !important;
+        .akkar-folder-sort-fallback > .akkar-folder-contents { display:none !important; }
+        .akkar-sortable-fallback::before, .akkar-folder-sort-fallback::before {
+            content:"Flytter";
+            font-size:11px;
+            font-weight:bold;
+            color:var(--drop-ink);
+            display:block;
+            margin-right:6px;
         }
-        .akkar-sortable-fallback {
-            opacity: 1 !important;
-            background: #ffffff !important;
-            border: 1px solid #db7fa0 !important;
-            border-radius: 8px !important;
-            box-shadow: 0 14px 32px rgba(0,0,0,.28) !important;
-            transform: scale(1.015);
-            z-index: 9999 !important;
+        [data-akkar-folder-list] .akkar-sortable-chosen,
+        [data-akkar-folder-list] .akkar-folder-sort-chosen {
+            opacity:1 !important;
         }
-        html.dark .akkar-sortable-fallback {
-            background: #10214d !important;
-            border-color: #7e1335 !important;
+        [data-akkar-folder-list] .akkar-sortable-ghost,
+        [data-akkar-folder-list] .akkar-folder-sort-ghost > .akkar-folder-drag-handle {
+            position:relative;
+            opacity:1 !important;
+            background:var(--drop-fill) !important;
+            color:var(--drop-ink) !important;
+            box-shadow:inset 3px 0 var(--drop-ink);
+            border-radius:6px;
+            z-index:4;
         }
-        .akkar-feed-list {
-            min-height: 10px;
+        [data-akkar-folder-list] .akkar-sortable-ghost::before,
+        [data-akkar-folder-list] .akkar-folder-sort-ghost > .akkar-folder-drag-handle::before {
+            content:"";
+            position:absolute;
+            top:-2px;
+            left:0;
+            right:0;
+            height:3px;
+            border-radius:3px;
+            background:var(--drop-ink);
+            pointer-events:none;
         }
-
-        .akkar-between-folders-zone {
-            position: relative;
-            min-height: 0;
-            margin: 0;
-            padding: 0;
-            border: 0;
-            background: transparent;
-            overflow: visible;
+        .akkar-folder-sort-ghost > .akkar-folder-contents {
+            box-shadow:inset 2px 0 var(--drop-ink);
         }
-
-        /* Slippfeltet tegnes som et overlay og tar derfor ingen plass i layouten.
-           Mapper og strømmer står helt stille når dragging starter. */
-        body.akkar-sortable-dragging .akkar-between-folders-zone::after {
-            content: "";
-            position: absolute;
-            left: 4px;
-            right: 4px;
-            top: -4px;
-            bottom: -4px;
-            border-radius: 7px;
-            background: rgba(221, 180, 69, .16);
-            border: 2px dashed rgba(221, 180, 69, .74);
-            box-sizing: border-box;
-            pointer-events: none;
-            z-index: 12;
-            transition:
-                background .12s ease,
-                border-color .12s ease,
-                box-shadow .12s ease;
+        body.akkar-sortable-dragging .akkar-folder-drop-visual:has(.akkar-sortable-ghost) > .akkar-folder-drag-handle {
+            outline:1px solid var(--drop-ink);
+            outline-offset:-1px;
         }
-
-        body.akkar-sortable-dragging .akkar-between-folders-zone.akkar-ungrouped-drop-active::after {
-            background: rgba(221, 180, 69, .34);
-            border-color: #f0cf74;
-            box-shadow:
-                0 0 0 2px rgba(221, 180, 69, .14),
-                0 0 14px rgba(221, 180, 69, .28);
-        }
-
-        body.akkar-sortable-dragging .akkar-folder-drop-visual {
-            background: #08132f;
-            border-radius: 10px;
-            box-shadow: inset 0 0 0 1px rgba(35, 57, 105, .72);
-        }
-
-        html:not(.dark) body.akkar-sortable-dragging .akkar-folder-drop-visual {
-            background: #c8d6ea;
-            box-shadow: inset 0 0 0 1px rgba(35, 57, 105, .18);
-        }
-
-        /* Når en mappe flyttes, lukkes alle mapper visuelt midlertidig.
-           Tilstanden endres ikke, så de åpnes igjen akkurat som før når drag slutter. */
-        body.akkar-folder-sort-dragging .akkar-folder-contents {
-            display: none !important;
-        }
-
-        /* Løse strømmer mellom mapper blir svært kompakte mens en mappe flyttes.
-           De beholder plassen sin i rekkefølgen, men tar nesten ingen høyde. */
-        body.akkar-folder-sort-dragging .akkar-between-folders-zone .akkar-feed-row {
-            height: 8px !important;
-            min-height: 8px !important;
-            max-height: 8px !important;
-            margin: 1px 0 !important;
-            padding: 0 !important;
-            gap: 0 !important;
-            overflow: hidden !important;
-            border-radius: 999px !important;
-            background: rgba(169, 132, 60, .20) !important;
-            box-shadow: none !important;
-            transition:
-                height .12s ease,
-                min-height .12s ease,
-                max-height .12s ease,
-                margin .12s ease;
-        }
-
-        body.akkar-folder-sort-dragging .akkar-between-folders-zone .akkar-feed-row > * {
-            opacity: 0 !important;
-            pointer-events: none !important;
-        }
-
         .akkar-folder-icon {
             background: #151F3C;
         }
@@ -339,28 +300,6 @@
         body.akkar-folder-sort-dragging * {
             cursor: grabbing !important;
             cursor: -webkit-grabbing !important;
-        }
-
-        .akkar-folder-sort-ghost {
-            opacity: 0.16 !important;
-        }
-
-        .akkar-folder-sort-chosen {
-            opacity: 0.34 !important;
-        }
-
-        .akkar-folder-sort-fallback {
-            opacity: 1 !important;
-            background: #ffffff !important;
-            border: 1px solid #db7fa0 !important;
-            border-radius: 10px !important;
-            box-shadow: 0 14px 32px rgba(0,0,0,.28) !important;
-            z-index: 9999 !important;
-        }
-
-        html.dark .akkar-folder-sort-fallback {
-            background: #0c1a3c !important;
-            border-color: #7e1335 !important;
         }
 
     </style>
