@@ -402,28 +402,64 @@ const { useState, useEffect, useMemo, useRef } = React;
             return '';
         };
 
-        // Share discovery across subscriptions without sending domains to an icon service.
-        const siteIcons = new Map();
-        const discoverIcons = origin => {
-            if (siteIcons.has(origin)) return siteIcons.get(origin);
-            const request = (async () => {
-                const controller = new AbortController();
-                const timer = setTimeout(() => controller.abort(), 6500);
-                try {
-                    const res = await fetch(readerUrl(origin + '/'), {signal:controller.signal});
-                    if (!res.ok) return [];
-                    const template = document.createElement('template');
-                    template.innerHTML = (await res.text()).slice(0, 160000).split(/<\/head>/i)[0];
-                    return Array.from(template.content.querySelectorAll('link[href]'))
-                        .filter(link => /(?:^|\s)(?:icon|apple-touch-icon)(?:\s|$)/i.test(link.rel))
-                        .map(link => safeIcon(link.getAttribute('href'), origin))
-                        .filter(Boolean).slice(0,5);
-                } catch { return []; }
-                finally { clearTimeout(timer); }
-            })();
-            siteIcons.set(origin, request);
+        // Keep feed metadata separate from subscription edits and cloud sync.
+        const iconHints = new Map();
+        function rememberFeedIcon(doc,id,base) {
+            try {
+                const channel=doc.querySelector('channel, feed');
+                if (!channel || !id) return;
+                const child=name=>Array.from(channel.children).find(el=>el.localName===name);
+                const link=Array.from(channel.children).find(el=>el.localName==='link' &&
+                    (!el.getAttribute('rel') || el.getAttribute('rel')==='alternate'));
+                const home=safeIcon(link?.getAttribute('href') || link?.textContent?.trim(),base);
+                const images=[child('icon')?.textContent,child('image')?.querySelector('url')?.textContent,
+                    child('logo')?.textContent,child('image')?.getAttribute('href')]
+                    .map(value=>safeIcon(value?.trim(),home||base)).filter(Boolean);
+                if (!home && !images.length) return;
+                const hint=JSON.stringify({home:home && new URL(home).origin,images});
+                if (iconHints.get(id)===hint) return;
+                iconHints.set(id,hint);
+                try { localStorage.setItem('akkar_icon_'+id,hint); } catch {}
+                window.dispatchEvent(new CustomEvent('akkar-icon',{detail:id}));
+            } catch {}
+        }
+        function getIconHint(id) {
+            if (!id) return {};
+            try {return JSON.parse(iconHints.get(id)||localStorage.getItem('akkar_icon_'+id)||'{}')||{};}
+            catch {return {};}
+        }
+        const siteIcons=new Map();
+        async function readIconMetadata(url) {
+            const controller=new AbortController();
+            const timer=setTimeout(()=>controller.abort(),6500);
+            try {
+                const res=await fetch(readerUrl(url),{signal:controller.signal});
+                return res.ok ? (await res.text()).slice(0,220000) : '';
+            } finally {clearTimeout(timer);}
+        }
+        function discoverIcons(origin) {
+            if(siteIcons.has(origin)) return siteIcons.get(origin);
+            const request=(async()=>{
+                const template=document.createElement('template');
+                template.innerHTML=(await readIconMetadata(origin+'/')).split(/<\/head>/i)[0];
+                const root=template.content;
+                const base=safeIcon(root.querySelector('base[href]')?.getAttribute('href'),origin)||origin;
+                const links=Array.from(root.querySelectorAll('link[href]'));
+                const icons=links.filter(l=>/(?:^|\s)(?:icon|apple-touch-icon(?:-precomposed)?)(?:\s|$)/i.test(l.rel))
+                    .map(l=>safeIcon(l.getAttribute('href'),base)).filter(Boolean);
+                const manifest=safeIcon(links.find(l=>l.rel==='manifest')?.getAttribute('href'),base);
+                if (!icons.length && manifest && new URL(manifest).origin===origin) {
+                    try {
+                        const data=JSON.parse(await readIconMetadata(manifest));
+                        for(const i of data.icons||[]) icons.push(safeIcon(i.src,manifest));
+                    } catch {}
+                }
+                return [...new Set(icons.filter(Boolean))].slice(0,6);
+            })().catch(()=>[]);
+            siteIcons.set(origin,request);
+            request.then(found=>{if(!found.length) siteIcons.delete(origin);});
             return request;
-        };
+        }
         function safeIcon(value, base) {
             if (!value) return '';
             try {
@@ -433,36 +469,71 @@ const { useState, useEffect, useMemo, useRef } = React;
             } catch {}
             return '';
         }
+        const successfulIcons=new Map();
         function FeedIcon({feed,className}) {
-            const site = safeIcon(getFeedSourceWebsite(feed));
-            const origin = site ? new URL(site).origin : '';
-            const preferred = safeIcon(feed.favicon,site);
-            return <SiteIcon key={origin+'|'+preferred} {...{origin,preferred,className}} title={feed.title}/>;
-        }
-        function SiteIcon({origin,preferred,className,title}) {
-            const tu = /^https:\/\/(?:[\w-]+\.)*tu\.no$/.test(origin);
-            const [urls,setUrls] = useState(()=>[...new Set([
-                tu && 'https://www.tu.no/view-resources/dachser2/public/tu/favicons/favicon-192x192.png',
-                preferred, origin && getFaviconUrl(origin)
-            ].filter(Boolean))]);
-            const [index,setIndex] = useState(0);
-            const [checked,setChecked] = useState(false);
+            const [,refresh]=useState(0);
             useEffect(()=>{
-                if (!origin || index < urls.length || checked) return;
+                if (!feed.id) return;
+                const updated=e=>{if(e.detail===feed.id)refresh(n=>n+1);};
+                window.addEventListener('akkar-icon',updated);
+                return ()=>window.removeEventListener('akkar-icon',updated);
+            },[feed.id]);
+            const hint=getIconHint(feed.id);
+            const origins=[...new Set([hint.home,feed.sourceUrl,feed.websiteUrl,feed.homepageUrl,feed.htmlUrl,feed.url]
+                .map(u=>safeIcon(u)).filter(Boolean).map(u=>new URL(u).origin))];
+            const first=origins[0];
+            const preferred=[feed.favicon,feed.iconUrl,...(Array.isArray(hint.images)?hint.images:[]),
+                /^https?:\/\//i.test(feed.icon||'') && feed.icon]
+                .map(u=>safeIcon(u,first)).filter(Boolean);
+            if (origins.some(o=>/^https:\/\/(?:[\w-]+\.)*tu\.no$/.test(o)))
+                preferred.unshift('https://www.tu.no/view-resources/dachser2/public/tu/favicons/favicon-192x192.png');
+            const signature=JSON.stringify([origins,preferred]);
+            return <SiteIcon key={signature} {...{signature,origins,preferred,className}} title={feed.title}/>;
+        }
+        function SiteIcon({signature,origins,preferred,className,title}) {
+            const [urls,setUrls]=useState(()=>[...new Set([successfulIcons.get(signature),...preferred,
+                origins[0] && getFaviconUrl(origins[0])].filter(Boolean))]);
+            const [index,setIndex]=useState(0);
+            const [step,setStep]=useState(0);
+            const [retry,setRetry]=useState(0);
+            const src=urls[index];
+            const image=useRef(null);
+            useEffect(()=>{
+                if(src) {
+                    const timeout=setTimeout(()=>{if(!image.current?.naturalWidth)setIndex(index+1);},8000);
+                    return ()=>clearTimeout(timeout);
+                }
+                const origin=origins[step];
+                if(!origin) {
+                    const online=()=>{setIndex(0);setStep(0);setRetry(n=>n+1);};
+                    window.addEventListener('online',online);
+                    return ()=>window.removeEventListener('online',online);
+                }
                 let active=true;
                 discoverIcons(origin).then(found=>{
-                    if (!active) return;
-                    setChecked(true);
-                    setUrls(old=>[...new Set([...old,...found,origin+'/favicon.png',origin+'/apple-touch-icon.png'])]);
+                    if(!active) return;
+                    const host=new URL(origin).hostname;
+                    const main=/^(?:feeds?|rss|atom|newsfeeds?)\./i.test(host)
+                        ? 'https://'+host.slice(host.indexOf('.')+1) : '';
+                    setUrls(old=>[...new Set([...old,getFaviconUrl(origin),...found,
+                        origin+'/favicon.png',origin+'/favicon.svg',origin+'/apple-touch-icon.png',
+                        main && getFaviconUrl(main),main && getFaviconUrl('https://www.'+main.slice(8)),
+                        origins[step+1] && getFaviconUrl(origins[step+1])].filter(Boolean))]);
+                    setStep(step+1);
                 });
                 return ()=>{active=false;};
-            },[origin,index,urls,checked]);
-            if (!urls[index]) return <span aria-hidden="true" className={className}
+            },[index,src,step,retry]);
+            const label=(title||origins[0]||'?').replace(/^https?:\/\/(www\.)?/i,'').trim();
+            if(!src) return <span aria-hidden="true" className={className}
                 style={{display:'inline-grid',placeItems:'center',background:'#FFD84D',color:'#151F3C',fontSize:10,fontWeight:700}}>
-                {Array.from((title||'?').trim())[0]?.toUpperCase()}
+                {Array.from(label)[0]?.toUpperCase()||'?'}
             </span>;
-            return <img key={urls[index]} src={urls[index]} alt="" draggable="false" referrerPolicy="no-referrer"
-                className={className} onError={()=>setIndex(index+1)}/>;
+            return <img ref={image} key={src} src={src} alt="" draggable="false" referrerPolicy="no-referrer"
+                className={className} onError={()=>setIndex(index+1)}
+                onLoad={e=>{
+                    if(e.currentTarget.naturalWidth<8 || e.currentTarget.naturalHeight<8) setIndex(index+1);
+                    else successfulIcons.set(signature,src);
+                }}/>;
         }
 
         const formatTimeAgo = (dateString) => {
@@ -601,7 +672,7 @@ const { useState, useEffect, useMemo, useRef } = React;
             } else if (img.src !== APP_LOGO) img.src = APP_LOGO;
         }
 
-        const parseRssXml = (rawText, feedId, feedTitle) => {
+        const parseRssXml = (rawText, feedId, feedTitle,feedUrl) => {
             if (!rawText || typeof rawText !== 'string') return [];
 
             try {
@@ -616,6 +687,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     xmlDoc = parser.parseFromString(cleanText, "text/html");
                 }
 
+            rememberFeedIcon(xmlDoc,feedId,feedUrl);
                 let items = Array.from(xmlDoc.querySelectorAll("item, entry"));
                 
                 return items.map((item, idx) => {
@@ -970,7 +1042,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     const text = await res.text();
                     if (!text || text.trim().length < 50) return [];
 
-                    const parsed = parseRssXml(text, feedId, feedTitle);
+                    const parsed = parseRssXml(text, feedId, feedTitle,feedUrl);
                     return Array.isArray(parsed) ? parsed : [];
                 } catch {
                     return [];
@@ -1008,7 +1080,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                         });
                         if (res.ok) {
                             const text = await res.text();
-                            const parsed = text && text.trim().length >= 50 ? parseRssXml(text, feedId, feedTitle) : [];
+                            const parsed = text && text.trim().length >= 50 ? parseRssXml(text, feedId, feedTitle,feedUrl) : [];
                             if (Array.isArray(parsed) && parsed.length > 0) {
                                 onStatus?.({ ok: true, feedId });
                                 return sortArticles(parsed);
@@ -1056,6 +1128,29 @@ const { useState, useEffect, useMemo, useRef } = React;
             return Math.max(jaccard, containment * 0.9);
         };
 
+        // A Substack permalink can be returned with different referral parameters.
+        const postKey=url=>{
+            if (!url?.includes?.('substack.com/p/')) return url;
+            try {
+                const u=new URL(url);
+                if (/^[a-z0-9-]+\.substack\.com$/i.test(u.hostname) && /^\/p\/[^/]+\/?$/.test(u.pathname))
+                    return 'https://'+u.hostname+u.pathname.replace(/\/$/,'');
+            } catch {}
+            return url;
+        };
+        function readPostIndex(read,unread) {
+            const dates=new Map();
+            for(const [url,time] of Object.entries(read)) {
+                if(!url.includes('substack.com/p/')) continue;
+                const key=postKey(url);
+                dates.set(key,Math.max(dates.get(key)||0,Number(time)||0));
+            }
+            for(const [url,time] of Object.entries(unread)) {
+                const key=postKey(url);
+                if(Number(time)>=dates.get(key)) dates.delete(key);
+            }
+            return dates;
+        }
         const normalizeArticleDedupeUrl = (rawUrl) => {
             if (!rawUrl) return '';
             try {
@@ -1631,7 +1726,17 @@ function resumeFilter(folders){
                     const entries = Object.entries(map);
                     if (entries.length > 2500) {
                         entries.sort((a, b) => (b[1] || 0) - (a[1] || 0));
-                        readUrlsRef.current = Object.fromEntries(entries.slice(0, 2500));
+                        // Keep a bounded history for slow publications whose old posts
+                        // are still in the feed long after the article cache expires.
+                        const counts=new Map();
+                        const retained=entries.filter(([url],i)=>{
+                            const host=url.match(/^https?:\/\/([\w-]+\.substack\.com)\/p\//i)?.[1];
+                            if(!host) return i<2500;
+                            const count=counts.get(host)||0;
+                            counts.set(host,count+1);
+                            return i<2500 || count<25;
+                        }).slice(0,5000);
+                        readUrlsRef.current = Object.fromEntries(retained);
                     }
                     localStorage.setItem('akkar_read_urls_v1', JSON.stringify(readUrlsRef.current));
                 } catch {}
@@ -1640,6 +1745,12 @@ function resumeFilter(folders){
             const recordReadUrls = (urls, isRead) => {
                 if (!urls || urls.length === 0) return;
                 const map = { ...(readUrlsRef.current || {}) };
+                const posts=new Set(urls.filter(u=>u?.includes?.('substack.com/p/')).map(postKey));
+                if (posts.size) {
+                    const aliases=Object.keys(isRead ? unreadUrlsRef.current : map)
+                        .filter(u=>posts.has(postKey(u)));
+                    urls=[...new Set([...urls,...aliases])];
+                }
                 const now = Date.now();
                 let changed = false;
                 for (const u of urls) {
@@ -2632,7 +2743,8 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                                 url,
                             url: url.trim(),
                             type: importedType,
-                            sourceUrl: outline.getAttribute('sourceUrl') || '',
+                            sourceUrl: outline.getAttribute('sourceUrl') || outline.getAttribute('htmlUrl') || outline.getAttribute('htmlurl') || '',
+                            favicon: outline.getAttribute('favicon') || outline.getAttribute('iconUrl') || '',
                             icon: importedType === 'bluesky' ? 'message-circle' : 'rss'
                         };
                     };
@@ -2743,9 +2855,10 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             });
 
             const mergeAndPruneArticles = (existingArticles, incomingArticles) => {
+                const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
                 const existingMap = new Map();
                 existingArticles.forEach(article => {
-                    if (article?.url) existingMap.set(article.url, article);
+                    if (article?.url) existingMap.set(postKey(article.url), article);
                 });
 
                 const combinedMap = new Map();
@@ -2753,9 +2866,10 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 incomingArticles.forEach(article => {
                     if (!article?.url) return;
 
-                    const existing = existingMap.get(article.url);
+                    const key=postKey(article.url);
+                    const existing = existingMap.get(key);
                     const wasReadInRegistry =
-                        Boolean(readUrlsRef.current?.[article.url]) &&
+                        Boolean(readUrlsRef.current?.[article.url] || (readPosts.has(postKey(article.url)) && !unreadUrlsRef.current?.[article.url])) &&
                         !sessionUnreadOverridesRef.current.has(article.url);
 
                     const existingHasRealImage =
@@ -2768,10 +2882,11 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                         !article.imageUrl.includes('placehold.co');
 
                     combinedMap.set(
-                        article.url,
+                        key,
                         existing
                             ? {
                                 ...article,
+                            url: existing.url, id: existing.id,
                                 offlineText: existing.offlineText || article.offlineText,
                                 content: (existing.content?.length||0) > (article.content?.length||0) ? existing.content : article.content,
                                 imageUrl: incomingHasRealImage
@@ -2788,8 +2903,8 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 });
 
                 existingArticles.forEach(article => {
-                    if (article?.url && !combinedMap.has(article.url)) {
-                        combinedMap.set(article.url, article);
+                    if (article?.url && !combinedMap.has(postKey(article.url))) {
+                        combinedMap.set(postKey(article.url), article);
                     }
                 });
 
@@ -3193,18 +3308,21 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
                 let addedCount = 0;
 
+                const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
+                const unseen=article=>article.url && !article.read && !readUrlsRef.current[article.url] &&
+                    !readPosts.has(postKey(article.url));
                 if (silent && !initial) {
                     // Bakgrunnsoppdatering:
                     // - Nye artikler i andre strømmer flettes rett inn automatisk.
                     // - Nye artikler i strømmen brukeren står i akkurat nå legges i
                     //   pendingArticles slik at kun den aktive strømmen får gul melding.
                     const knownUrls = new Set([
-                        ...articlesRef.current.map(article => article.url),
-                        ...pendingArticlesRef.current.map(article => article.url)
+                        ...articlesRef.current.map(article => postKey(article.url)),
+                        ...pendingArticlesRef.current.map(article => postKey(article.url))
                     ]);
 
                     const newArticles = fetchedAll.filter(article =>
-                        article.url && !knownUrls.has(article.url)
+                        unseen(article) && !knownUrls.has(postKey(article.url))
                     );
 
                     if (newArticles.length > 0) {
@@ -3267,9 +3385,9 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     const pendingSnapshot = [...pendingArticlesRef.current];
                     const incoming = [...fetchedAll, ...pendingSnapshot];
 
-                    const currentUrls = new Set(articlesRef.current.map(article => article.url));
+                    const currentUrls = new Set(articlesRef.current.map(article => postKey(article.url)));
                     addedCount = incoming.filter(article =>
-                        article.url && !currentUrls.has(article.url)
+                        unseen(article) && !currentUrls.has(postKey(article.url))
                     ).length;
 
                     // Én atomisk oppdatering unngår race mellom hentede og ventende artikler.
@@ -11004,7 +11122,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                                             key={`${result.feedUrl}-${index}`}
                                                             className="flex items-center gap-2.5 p-2.5 rounded-lg bg-brand-50 dark:bg-darksidebar border border-brand-100 dark:border-darkborder"
                                                         >
-                                                            <FeedIcon feed={{...result,url:result.discoveredFrom||result.feedUrl}} className="w-6 h-6 rounded-md object-contain shrink-0"/>
+                                                            <FeedIcon feed={{...result,sourceUrl:result.discoveredFrom,url:result.feedUrl}} className="w-6 h-6 rounded-md object-contain shrink-0"/>
 
                                                             <div className="min-w-0 flex-1">
                                                                 <div className="flex items-center gap-1.5 min-w-0">
