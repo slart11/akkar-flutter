@@ -2854,6 +2854,44 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 return ()=>{delete window.akkarReceiveOpml;};
             });
 
+            // Reuse the stored URL and ID when a channel switches link formats.
+            const matchVideoLinks = incoming => {
+                const videoId = url => {
+                    if (!/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(url)) return '';
+                    try {
+                        const u = new URL(url);
+                        const [,kind,pathId] = u.pathname.split('/');
+                        const id = /(^|\.)youtu\.be$/i.test(u.hostname) ? kind
+                            : kind === 'watch' ? u.searchParams.get('v')
+                            : ['shorts','live','embed','v'].includes(kind) ? pathId : '';
+                        return /^[\w-]{11}$/.test(id || '') ? id : '';
+                    } catch { return ''; }
+                };
+                if (!incoming.some(a=>videoId(a.url))) return incoming;
+                const saved = new Map(), history = new Map();
+                for (const [registry,read] of [[readUrlsRef.current,true],[unreadUrlsRef.current,false]]) {
+                    for (const [url,time] of Object.entries(registry)) {
+                        const key=videoId(url);
+                        if (key && Number(time)>=(history.get(key)?.time||0))
+                            history.set(key,{time:Number(time),url,read});
+                    }
+                }
+                for (const a of [...pendingArticlesRef.current,...articlesRef.current]) {
+                    const key=videoId(a.url);
+                    if (key) saved.set(key,a);
+                }
+                return incoming.map(a=>{
+                    const key=videoId(a.url);
+                    if (!key) return a;
+                    const previous=saved.get(key), state=history.get(key);
+                    const url=previous?.url || state?.url || a.url;
+                    const matched={...a,url,id:previous?.id || stableArticleId(a.feedId,url),
+                        read:previous?.read ?? state?.read ?? a.read};
+                    saved.set(key,matched);
+                    return matched;
+                });
+            };
+
             const mergeAndPruneArticles = (existingArticles, incomingArticles) => {
                 const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
                 const existingMap = new Map();
@@ -3007,7 +3045,12 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
             const activePendingArticles = getPendingForActiveStream(pendingArticles);
 
+            const clearRecentReads = () => {
+                setRecentlyReadIds(prev => (prev.size ? new Set() : prev));
+            };
+
             const loadPendingArticles = () => {
+                clearRecentReads();
                 const cur = activeFilterRef.current;
                 if (!cur?.id) return;
 
@@ -3038,7 +3081,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             // inn automatisk – gul melding skal kun vises for nye artikler som
             // ankommer mens man allerede er inne i strømmen.
             useEffect(() => {
-                setRecentlyReadIds(prev => (prev.size ? new Set() : prev));
+                clearRecentReads();
                 if (!pendingArticlesRef.current.length) return;
                 const toMerge = [...pendingArticlesRef.current];
                 pendingArticlesRef.current = [];
@@ -3176,6 +3219,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             }, []);
 
             const refreshAllFeeds = async (silent = false, initial = false) => {
+                if (!silent && !initial) clearRecentReads();
                 if (!silent && !initial && getPendingForActiveStream().length > 0) {
                     loadPendingArticles();
                     return;
@@ -3191,7 +3235,6 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 // ingen spinner, ingen toast og ingen "nye artikler"-melding.
                 if (!silent && !initial) {
                     setIsRefreshing(true);
-                    setRecentlyReadIds(prev => (prev.size ? new Set() : prev));
                     // Hvis det allerede ligger klare ventende artikler, vis dem øyeblikkelig.
                     if (pendingArticlesRef.current.length > 0) {
                         const readyPending = [...pendingArticlesRef.current];
@@ -3250,7 +3293,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                                 const bundleItems = Array.isArray(data?.articles) ? data.articles : [];
                                 if (bundleItems.length > 0) {
                                     const coveredFeedIds = new Set();
-                                    const mapped = bundleItems
+                                    let mapped = bundleItems
                                         .filter(it => it?.url && it?.feedId)
                                         .map(it => {
                                             coveredFeedIds.add(it.feedId);
@@ -3270,6 +3313,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                                             };
                                         });
                                     if (mapped.length > 0) {
+                                    mapped = matchVideoLinks(mapped);
                                         if (initial) {
                                             setArticles(prev => mergeAndPruneArticles(prev, mapped));
                                         }
@@ -3306,6 +3350,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     }
                 });
 
+                fetchedAll = matchVideoLinks(fetchedAll);
                 let addedCount = 0;
 
                 const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
@@ -3406,6 +3451,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             };
 
             const refreshActiveFeed = async () => {
+                clearRecentReads();
                 if (activeFilter.type !== 'feed' || !activeFilter.id) return;
 
                 if (getPendingForActiveStream().length > 0) {
@@ -3425,10 +3471,9 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
                 refreshInFlight.current = true;
                 setIsRefreshing(true);
-                setRecentlyReadIds(prev => (prev.size ? new Set() : prev));
 
                 try {
-                    const fetched = await fetchFeedArticles(
+                    let fetched = await fetchFeedArticles(
                         activeFeed.url,
                         activeFeed.id,
                         activeFeed.title,
@@ -3437,6 +3482,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     );
 
                     if (fetched.length > 0) {
+                        fetched = matchVideoLinks(fetched);
                         setArticles(prev => mergeAndPruneArticles(prev, fetched));
 
                         // Fjern eventuelle ventende kopier for samme strøm nå som
@@ -6238,7 +6284,11 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     return;
                 }
 
-                if (refreshInFlight.current || isRefreshing) return;
+                if (refreshInFlight.current || isRefreshing) {
+                    clearRecentReads();
+                    resetPullVisual(true);
+                    return;
+                }
 
                 pullReadyRef.current = false;
                 pullActive.current = false;
@@ -6260,7 +6310,6 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 if(!prefs.pull)return;
                 if (
                     !isRefreshing &&
-                    !refreshInFlight.current &&
                     e.currentTarget.scrollTop <= 0 &&
                     e.touches?.length === 1
                 ) {
@@ -6343,7 +6392,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     pullContentRef.current.style.willChange = 'auto';
                 }
 
-                if (refreshInFlight.current || isRefreshing) {
+                if (isRefreshing) {
                     pullActive.current = false;
                     setIsPullDragging(false);
                     return;
