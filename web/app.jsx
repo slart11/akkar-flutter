@@ -720,7 +720,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     let cleanSummary = cleanRssSummary(rawDesc);
                     cleanSummary = cleanSummary.slice(0, 250) + (cleanSummary.length > 250 ? '...' : '');
 
-                    let pubDate = getTagText(['pubDate', 'published', 'updated', 'dc\\:date', 'date']) || new Date(Date.now() - idx * 1800000).toISOString();
+                    const pubDate = publicationDate(getTagText(['pubDate', 'published', 'dc\\:date', 'date']));
 
                     // Atom exposes namespaced Media RSS tags by local name in Chromium.
                     const thumbnail = Array.from(item.getElementsByTagNameNS('*','thumbnail'))
@@ -864,7 +864,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     content: rawDesc || cleanSummary || item.title || '',
                     url: itemUrl,
                     author: item.author || feedTitle,
-                    pubDate: item.pubDate || new Date().toISOString(),
+                    pubDate: publicationDate(item.pubDate),
                     imageUrl: imageUrl || APP_LOGO,
                     read: false,
                     starred: false
@@ -956,7 +956,7 @@ const { useState, useEffect, useMemo, useRef } = React;
                     content: text || cleanText || title,
                     url: postUrl,
                     author: post?.author?.displayName || post?.author?.handle || feedTitle,
-                    pubDate: record.createdAt || post?.indexedAt || new Date(Date.now() - idx * 1800000).toISOString(),
+                    pubDate: publicationDate(record.createdAt),
                     imageUrl: getBlueskyImage(post) || APP_LOGO,
                     read: false,
                     starred: false
@@ -1129,28 +1129,57 @@ const { useState, useEffect, useMemo, useRef } = React;
         };
 
         // A Substack permalink can be returned with different referral parameters.
-        const postKey=url=>{
-            if (!url?.includes?.('substack.com/p/')) return url;
+        const publicationDate = value => value && Number.isFinite(Date.parse(value)) ? value : '';
+        const oldArticle = a => Date.parse(a.pubDate) <= Date.now()-30*86400000;
+        // Keep meaningful query parameters and case-sensitive paths and video IDs.
+        const postKey = url => {
             try {
                 const u=new URL(url);
-                if (/^[a-z0-9-]+\.substack\.com$/i.test(u.hostname) && /^\/p\/[^/]+\/?$/.test(u.pathname))
-                    return 'https://'+u.hostname+u.pathname.replace(/\/$/,'');
-            } catch {}
-            return url;
+                if(!/^https?:$/.test(u.protocol)) return url;
+                const host=u.hostname.replace(/^www\./,'');
+                const [,kind,id]=u.pathname.split('/');
+                const video=host==='youtu.be' ? kind : /(^|\.)youtube\.com$/.test(host)
+                    ? kind==='watch'?u.searchParams.get('v'):['shorts','live','embed','v'].includes(kind)?id:'':'';
+                if(/^[\w-]{11}$/.test(video||'')) return 'yt:'+video;
+                if(/^[\w-]+\.substack\.com$/.test(host) && /^\/p\/[^/]+\/?$/.test(u.pathname)) u.search='';
+                for(const k of [...u.searchParams.keys()])
+                    if(/^(utm_.*|fbclid|gclid|mc_cid|mc_eid)$/i.test(k)) u.searchParams.delete(k);
+                u.searchParams.sort();
+                return host+(u.port?':'+u.port:'')+u.pathname.replace(/\/+$/,'')+u.search+
+                    (/^#(!|\/)/.test(u.hash)?u.hash:'');
+            } catch { return url; }
         };
-        function readPostIndex(read,unread) {
-            const dates=new Map();
-            for(const [url,time] of Object.entries(read)) {
-                if(!url.includes('substack.com/p/')) continue;
-                const key=postKey(url);
-                dates.set(key,Math.max(dates.get(key)||0,Number(time)||0));
-            }
-            for(const [url,time] of Object.entries(unread)) {
-                const key=postKey(url);
-                if(Number(time)>=dates.get(key)) dates.delete(key);
-            }
-            return dates;
-        }
+
+        // One durable entry per story, independent of the cache of article bodies.
+        const historyRange = () => IDBKeyRange.bound('history:', 'history;',false,true);
+        const loadHistory = async () => {
+            const db=await openAkkarDb();
+            return new Promise((resolve,reject)=>{
+                const q=db.transaction(AKKAR_DB_STORE).objectStore(AKKAR_DB_STORE).getAll(historyRange());
+                q.onsuccess=()=>resolve(q.result);
+                q.onerror=()=>reject(q.error);
+            });
+        };
+        const storeHistory = async rows => {
+            if(!rows.length || restoreLock.active)return;
+            const db=await openAkkarDb();
+            await new Promise((resolve,reject)=>{
+                const tx=db.transaction(AKKAR_DB_STORE,'readwrite');
+                const store=tx.objectStore(AKKAR_DB_STORE);
+                for(const row of rows){
+                    const id='history:'+postKey(row.url);
+                    const q=store.get(id);
+                    q.onsuccess=()=>{
+                        const prev=q.result;
+                        if(!prev || row.time>prev.time || (row.time===prev.time && !row.read))
+                            store.put(row,id);
+                    };
+                }
+                tx.oncomplete=resolve;
+                tx.onabort=()=>reject(tx.error);
+            });
+        };
+
         const normalizeArticleDedupeUrl = (rawUrl) => {
             if (!rawUrl) return '';
             try {
@@ -1714,96 +1743,56 @@ function resumeFilter(folders){
             });
             const [isStorageHydrated, setIsStorageHydrated] = useState(false);
             const [recentlyReadIds, setRecentlyReadIds] = useState(() => new Set());
-            const sessionUnreadOverridesRef = useRef(new Set());
-            const readUrlsRef = useRef((() => {
-                try {
-                    const raw = localStorage.getItem('akkar_read_urls_v1');
-                    const parsed = raw ? JSON.parse(raw) : null;
-                    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-                } catch {
-                    return {};
+            const readUrlsRef = useRef({});
+            const unreadUrlsRef = useRef({});
+            const historyRef = useRef(null);
+            const historyFor = url => historyRef.current.get(postKey(url));
+            const applyHistory = (rows, persist=true) => {
+                const changed=new Map();
+                for(const row of rows){
+                    if(!row.url || !Number.isFinite(row.time) || row.time<=0)continue;
+                    const key=postKey(row.url), prev=historyRef.current.get(key);
+                    if(prev && (prev.time>row.time || (prev.time===row.time && (row.read || !prev.read))))continue;
+                    if(prev)delete (prev.read?readUrlsRef:unreadUrlsRef).current[prev.url];
+                    historyRef.current.set(key,row);
+                    (row.read?readUrlsRef:unreadUrlsRef).current[row.url]=row.time;
+                    changed.set(key,row);
                 }
-            })());
-
-            const saveReadUrlsToStorage = () => {
-                try {
-                    const map = readUrlsRef.current || {};
-                    const entries = Object.entries(map);
-                    if (entries.length > 2500) {
-                        entries.sort((a, b) => (b[1] || 0) - (a[1] || 0));
-                        // Keep a bounded history for slow publications whose old posts
-                        // are still in the feed long after the article cache expires.
-                        const counts=new Map();
-                        const retained=entries.filter(([url],i)=>{
-                            const host=url.match(/^https?:\/\/([\w-]+\.substack\.com)\/p\//i)?.[1];
-                            if(!host) return i<2500;
-                            const count=counts.get(host)||0;
-                            counts.set(host,count+1);
-                            return i<2500 || count<25;
-                        }).slice(0,5000);
-                        readUrlsRef.current = Object.fromEntries(retained);
+                if(!persist || !changed.size)return false;
+                storeHistory([...changed.values()]).catch(e=>console.warn('Kunne ikke lagre lesestatus',e));
+                // Synchronous fallback for startup and existing backup clients.
+                for(const [key,ref] of [['read',readUrlsRef],['unread',unreadUrlsRef]]){
+                    const name='akkar_'+key+'_urls_v1';
+                    try{ localStorage.setItem(name,JSON.stringify(ref.current)); }
+                    catch {
+                        try{ localStorage.setItem(name,JSON.stringify(Object.fromEntries(
+                            Object.entries(ref.current).sort((a,b)=>b[1]-a[1]).slice(0,1000)))); }catch{}
                     }
-                    localStorage.setItem('akkar_read_urls_v1', JSON.stringify(readUrlsRef.current));
-                } catch {}
+                }
+                return true;
+            };
+            const historyRows = (read,unread) => [read,unread].flatMap((registry,i)=>
+                Object.entries(registry||{}).map(([url,time])=>({url,time:Number(time),read:i===0})));
+            const localHistory = () => {
+                const get=key=>{try{return JSON.parse(localStorage.getItem('akkar_'+key+'_urls_v1')||'{}');}catch{return {};}};
+                return historyRows(get('read'),get('unread'));
+            };
+            if(!historyRef.current){
+                historyRef.current=new Map();
+                applyHistory(localHistory(),false);
+            }
+            const recordReadUrls = (urls, read, automatic=false) => {
+                // Inferred reads rank below any explicit action from a synced device.
+                const now=Date.now(), rows=[];
+                for(const url of new Set(urls)){
+                    if(!url)continue;
+                    const prev=historyFor(url);
+                    if(prev && (automatic || (prev.read===read && prev.time>1)))continue;
+                    rows.push({url,read,time:automatic ? 1 : Math.max(now,(prev?.time||0)+1)});
+                }
+                if(applyHistory(rows))scheduleCloudSyncRef.current?.();
             };
 
-            const recordReadUrls = (urls, isRead) => {
-                if (!urls || urls.length === 0) return;
-                const map = { ...(readUrlsRef.current || {}) };
-                const posts=new Set(urls.filter(u=>u?.includes?.('substack.com/p/')).map(postKey));
-                if (posts.size) {
-                    const aliases=Object.keys(isRead ? unreadUrlsRef.current : map)
-                        .filter(u=>posts.has(postKey(u)));
-                    urls=[...new Set([...urls,...aliases])];
-                }
-                const now = Date.now();
-                let changed = false;
-                for (const u of urls) {
-                    if (!u) continue;
-                    if (isRead) {
-                        sessionUnreadOverridesRef.current.delete(u);
-                        if (!map[u]) {
-                            map[u] = now;
-                            changed = true;
-                        }
-                    } else {
-                        sessionUnreadOverridesRef.current.add(u);
-                        if (map[u]) {
-                            delete map[u];
-                            changed = true;
-                        }
-                    }
-                }
-                const uMap = { ...(unreadUrlsRef.current || {}) };
-                let uChanged = false;
-                for (const u of urls) {
-                    if (!u) continue;
-                    if (isRead) {
-                        if (uMap[u]) { delete uMap[u]; uChanged = true; }
-                    } else {
-                        uMap[u] = now; uChanged = true;
-                    }
-                }
-                if (uChanged) {
-                    unreadUrlsRef.current = uMap;
-                    try { localStorage.setItem('akkar_unread_urls_v1', JSON.stringify(uMap)); } catch {}
-                }
-                if (changed) {
-                    readUrlsRef.current = map;
-                    saveReadUrlsToStorage();
-                }
-                if (changed || uChanged) {
-                    scheduleCloudSyncRef.current?.();
-                }
-            };
-
-            const unreadUrlsRef = useRef((() => {
-                try {
-                    const raw = localStorage.getItem('akkar_unread_urls_v1');
-                    const parsed = raw ? JSON.parse(raw) : null;
-                    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-                } catch { return {}; }
-            })());
             const unstarredUrlsRef = useRef((() => {
                 try {
                     const raw = localStorage.getItem('akkar_unstarred_urls_v1');
@@ -2448,7 +2437,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 // Sikre at alle leste artikler også finnes i den synkrone URL-cachen.
                 const readUrls = compactArticles.filter(a => a.read && a.url).map(a => a.url);
                 if (readUrls.length > 0) {
-                    recordReadUrls(readUrls, true);
+                    recordReadUrls(readUrls, true, true);
                 }
 
                 try {
@@ -2485,7 +2474,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                                     (new Date(b.pubDate).getTime() || 0) -
                                     (new Date(a.pubDate).getTime() || 0)
                                 )
-                                .filter((a,i)=>i<25||a.starred)
+                                .filter((a,i)=>i<25||a.starred||!a.read)
                         );
 
                         localStorage.setItem('akkar_articles', JSON.stringify(reduced));
@@ -2533,13 +2522,19 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     } catch {}
 
                     try {
-                        const [storedArticles, storedPending] = await Promise.all([
+                        const local=localHistory();
+                        const [history, storedArticles, storedPending] = await Promise.all([
+                            loadHistory().catch(()=>[]),
                             readAkkarDbValue('articles'),
                             readAkkarDbValue('pendingArticles')
                         ]);
 
                         if (cancelled) return;
 
+                        const savedKeys=new Map(history.map(row=>[postKey(row.url),row.time]));
+                        applyHistory(history,false);
+                        storeHistory(local.filter(row=>row.time>(savedKeys.get(postKey(row.url))||0)))
+                            .catch(e=>console.warn('Kunne ikke overføre lesehistorikken',e));
                         if (Array.isArray(storedArticles)) {
                             const hydratedArticles = storedArticles.map(article => ({
                                 ...article,
@@ -2548,14 +2543,14 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
                             recordReadUrls(
                                 hydratedArticles.filter(a => a.read && a.url).map(a => a.url),
-                                true
+                                true, true
                             );
 
                             setArticles(current => {
                                 const hydratedMap = new Map(hydratedArticles.map(a => [a.url, a]));
                                 const preservedCurrent = current.map(a => {
                                     const h = hydratedMap.get(a.url);
-                                    if (!h || sessionUnreadOverridesRef.current.has(a.url)) return a;
+                                    if (!h || historyFor(a.url)?.read===false) return a;
                                     return {
                                         ...a,
                                         read: Boolean(a.read || h.read),
@@ -2624,8 +2619,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             }, []);
 
             useEffect(() => {
-                // Nettverksoppdatering starter umiddelbart. UI-et kan samtidig vise
-                // oppstartscachen, mens IndexedDB hydreres parallelt.
+                if(!isStorageHydrated)return;
                 lastAutoRefreshRef.current = Date.now();
                 if(prefRef.current.launch)refreshAllFeeds(false, true);
 
@@ -2642,7 +2636,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 const reconnect=()=>prefRef.current.reconnect&&refreshAllFeeds(true,false);
                 window.addEventListener('online',reconnect);
                 return () => {clearInterval(intervalId);window.removeEventListener('online',reconnect);};
-            }, []);
+            }, [isStorageHydrated]);
 
             useEffect(() => {
                 return () => {
@@ -2861,99 +2855,58 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                 return ()=>{delete window.akkarReceiveOpml;};
             });
 
-            // Reuse the stored URL and ID when a channel switches link formats.
-            const matchVideoLinks = incoming => {
-                const videoId = url => {
-                    if (!/^https?:\/\/(?:[\w-]+\.)*(?:youtube\.com|youtu\.be)\//i.test(url)) return '';
-                    try {
-                        const u = new URL(url);
-                        const [,kind,pathId] = u.pathname.split('/');
-                        const id = /(^|\.)youtu\.be$/i.test(u.hostname) ? kind
-                            : kind === 'watch' ? u.searchParams.get('v')
-                            : ['shorts','live','embed','v'].includes(kind) ? pathId : '';
-                        return /^[\w-]{11}$/.test(id || '') ? id : '';
-                    } catch { return ''; }
-                };
-                if (!incoming.some(a=>videoId(a.url))) return incoming;
-                const saved = new Map(), history = new Map();
-                for (const [registry,read] of [[readUrlsRef.current,true],[unreadUrlsRef.current,false]]) {
-                    for (const [url,time] of Object.entries(registry)) {
-                        const key=videoId(url);
-                        if (key && Number(time)>=(history.get(key)?.time||0))
-                            history.set(key,{time:Number(time),url,read});
-                    }
+            const resolvedRead = (a, previous) => historyFor(a.url)?.read ??
+                Boolean(previous?.read || a.read || oldArticle(a) || (previous && oldArticle(previous)));
+
+            // Resolve identity and age before queuing alerts, counting, or pruning.
+            const prepareIncoming = incoming => {
+                const known=new Map(), latest=new Map(), result=new Map();
+                const now=Date.now();
+                for(const a of [...pendingArticlesRef.current,...articlesRef.current]){
+                    known.set(postKey(a.url),a);
+                    const time=Date.parse(a.pubDate);
+                    if(time<=now && time>(latest.get(a.feedId)||0))latest.set(a.feedId,time);
                 }
-                for (const a of [...pendingArticlesRef.current,...articlesRef.current]) {
-                    const key=videoId(a.url);
-                    if (key) saved.set(key,a);
+                for(const a of incoming){
+                    if(!a?.url)continue;
+                    const key=postKey(a.url), previous=known.get(key);
+                    const state=historyFor(a.url);
+                    const pubDate=Date.parse(previous?.pubDate)<Date.parse(a.pubDate)
+                        ? previous.pubDate : publicationDate(a.pubDate);
+                    // Allow a day for delayed publication or sources posting out of order.
+                    const backfill=!previous && Date.parse(pubDate)<(latest.get(a.feedId)||0)-86400000;
+                    const url=previous?.url||a.url;
+                    const item={...a,url,pubDate,id:previous?.id||a.id,
+                        youtubeShort:isYouTubeShort(a)||isYouTubeShort(previous),
+                        read:state?.read??(backfill||resolvedRead(a,previous))};
+                    known.set(key,item);
+                    result.set(key,item);
                 }
-                return incoming.map(a=>{
-                    const key=videoId(a.url);
-                    if (!key) return a;
-                    const previous=saved.get(key), state=history.get(key);
-                    const url=previous?.url || state?.url || a.url;
-                    const matched={...a,url,youtubeShort:isYouTubeShort(a)||isYouTubeShort(previous),id:previous?.id || stableArticleId(a.feedId,url),
-                        read:previous?.read ?? state?.read ?? a.read};
-                    saved.set(key,matched);
-                    return matched;
-                });
+                const items=[...result.values()];
+                recordReadUrls(items.filter(a=>a.read).map(a=>a.url),true,true);
+                return items;
             };
 
             const mergeAndPruneArticles = (existingArticles, incomingArticles) => {
-                const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
-                const existingMap = new Map();
-                existingArticles.forEach(article => {
-                    if (article?.url) existingMap.set(postKey(article.url), article);
-                });
+                const now=Date.now();
+                const combinedMap=new Map();
+                for(const article of [...existingArticles,...incomingArticles]){
+                    if(!article?.url)continue;
+                    const key=postKey(article.url), existing=combinedMap.get(key);
+                    const real=image=>image && image!==APP_LOGO && !image.includes('placehold.co');
+                    const read=resolvedRead(article,existing);
+                    const a=existing ? {
+                        ...article,url:existing.url,id:existing.id,
+                        pubDate:publicationDate(article.pubDate),
+                        youtubeShort:isYouTubeShort(article)||isYouTubeShort(existing),
+                        offlineText:existing.offlineText||article.offlineText,
+                        content:(existing.content?.length||0)>(article.content?.length||0)?existing.content:article.content,
+                        imageUrl:real(article.imageUrl)||!real(existing.imageUrl)?article.imageUrl:existing.imageUrl,
+                        read,starred:existing.starred||article.starred
+                    } : read===article.read ? article : {...article,read};
+                    combinedMap.set(key,a);
+                }
 
-                const combinedMap = new Map();
-
-                incomingArticles.forEach(article => {
-                    if (!article?.url) return;
-
-                    const key=postKey(article.url);
-                    const existing = existingMap.get(key);
-                    const wasReadInRegistry =
-                        Boolean(readUrlsRef.current?.[article.url] || (readPosts.has(postKey(article.url)) && !unreadUrlsRef.current?.[article.url])) &&
-                        !sessionUnreadOverridesRef.current.has(article.url);
-
-                    const existingHasRealImage =
-                        Boolean(existing?.imageUrl) &&
-                        existing.imageUrl !== APP_LOGO &&
-                        !existing.imageUrl.includes('placehold.co');
-                    const incomingHasRealImage =
-                        Boolean(article.imageUrl) &&
-                        article.imageUrl !== APP_LOGO &&
-                        !article.imageUrl.includes('placehold.co');
-
-                    combinedMap.set(
-                        key,
-                        existing
-                            ? {
-                                ...article,
-                            url: existing.url, id: existing.id,
-                                offlineText: existing.offlineText || article.offlineText,
-                                content: (existing.content?.length||0) > (article.content?.length||0) ? existing.content : article.content,
-                                imageUrl: incomingHasRealImage
-                                    ? article.imageUrl
-                                    : (existingHasRealImage ? existing.imageUrl : article.imageUrl),
-                                read: Boolean(existing.read || (!sessionUnreadOverridesRef.current.has(article.url) && wasReadInRegistry)),
-                                starred: existing.starred
-                            }
-                            : {
-                                ...article,
-                                read: Boolean(article.read || wasReadInRegistry)
-                            }
-                    );
-                });
-
-                existingArticles.forEach(article => {
-                    if (article?.url && !combinedMap.has(postKey(article.url))) {
-                        combinedMap.set(postKey(article.url), article);
-                    }
-                });
-
-                const now = Date.now();
                 const READ_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
                 const MAX_RECENT_READ_PER_FEED = 100;
 
@@ -3012,7 +2965,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
 
                 if (settings.hideRead) {
                     const isRead = Boolean(
-                        article.read || (article.url && readUrlsRef.current?.[article.url])
+                        historyFor(article.url)?.read ?? article.read
                     );
                     if (isRead) return false;
                 }
@@ -3314,14 +3267,14 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                                                 content: it.content || it.summary || it.title || '',
                                                 url: it.url,
                                                 author: it.author || it.feedTitle || '',
-                                                pubDate: it.pubDate || new Date().toISOString(),
+                                                pubDate: publicationDate(it.pubDate),
                                                 imageUrl: it.imageUrl || APP_LOGO,
                                                 read: false,
                                                 starred: false,
                                             };
                                         });
                                     if (mapped.length > 0) {
-                                    mapped = matchVideoLinks(mapped);
+                                    mapped = prepareIncoming(mapped);
                                         if (initial) {
                                             setArticles(prev => mergeAndPruneArticles(prev, mapped));
                                         }
@@ -3358,12 +3311,9 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     }
                 });
 
-                fetchedAll = matchVideoLinks(fetchedAll);
+                fetchedAll = prepareIncoming(fetchedAll);
                 let addedCount = 0;
-
-                const readPosts=readPostIndex(readUrlsRef.current,unreadUrlsRef.current);
-                const unseen=article=>article.url && !article.read && !readUrlsRef.current[article.url] &&
-                    !readPosts.has(postKey(article.url));
+                const unseen=article=>article.url && !resolvedRead(article) && !historyFor(article.url);
                 if (silent && !initial) {
                     // Bakgrunnsoppdatering:
                     // - Nye artikler i andre strømmer flettes rett inn automatisk.
@@ -3490,7 +3440,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     );
 
                     if (fetched.length > 0) {
-                        fetched = matchVideoLinks(fetched);
+                        fetched = prepareIncoming(fetched);
                         setArticles(prev => mergeAndPruneArticles(prev, fetched));
 
                         // Fjern eventuelle ventende kopier for samme strøm nå som
@@ -5483,24 +5433,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 try {
                     const sRead = server.read_urls && typeof server.read_urls === 'object' ? server.read_urls : {};
                     const sUnread = server.unread_urls && typeof server.unread_urls === 'object' ? server.unread_urls : {};
-                    const mergedRead = { ...(readUrlsRef.current || {}) };
-                    const mergedUnread = { ...(unreadUrlsRef.current || {}) };
-                    for (const [u, ts] of Object.entries(sRead)) {
-                        const t = Number(ts || 0);
-                        if (t > Number(mergedRead[u] || 0) && t >= Number(mergedUnread[u] || 0)) {
-                            mergedRead[u] = t;
-                            if (t > Number(mergedUnread[u] || 0)) delete mergedUnread[u];
-                        }
-                    }
-                    for (const [u, ts] of Object.entries(sUnread)) {
-                        const t = Number(ts || 0);
-                        if (t > Number(mergedUnread[u] || 0)) mergedUnread[u] = t;
-                        if (mergedRead[u] && t >= Number(mergedRead[u] || 0)) delete mergedRead[u];
-                    }
-                    readUrlsRef.current = mergedRead;
-                    unreadUrlsRef.current = mergedUnread;
-                    saveReadUrlsToStorage();
-                    try { localStorage.setItem('akkar_unread_urls_v1', JSON.stringify(mergedUnread)); } catch {}
+                    applyHistory(historyRows(sRead,sUnread));
 
                     const sStarred = server.starred_articles && typeof server.starred_articles === 'object' ? server.starred_articles : {};
                     const sUnstarred = server.unstarred_urls && typeof server.unstarred_urls === 'object' ? server.unstarred_urls : {};
@@ -5516,9 +5449,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                         const byUrl = new Map();
                         const next = prev.map(a => {
                             if (!a?.url) return a;
-                            let read = Boolean(a.read);
-                            if (mergedRead[a.url]) read = true;
-                            else if (mergedUnread[a.url] && !mergedRead[a.url]) read = false;
+                            const read=historyFor(a.url)?.read ?? Boolean(a.read);
                             let starred = Boolean(a.starred);
                             let starred_at = a.starred_at || 0;
                             const srvStar = sStarred[a.url];
@@ -5544,7 +5475,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                                 ...srvArt,
                                 id: srvArt.id || u,
                                 url: u,
-                                read: Boolean(mergedRead[u]),
+                                read: historyFor(u)?.read ?? oldArticle(srvArt),
                                 starred: true,
                             });
                         }
