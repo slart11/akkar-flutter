@@ -1299,6 +1299,9 @@ const { useState, useEffect, useMemo, useRef } = React;
             }));
         };
 
+        const isYouTubeShort = article => Boolean(article?.youtubeShort ||
+            /^https?:\/\/(?:[\w-]+\.)*youtube\.com\/shorts\/[\w-]{11}(?:[/?#]|$)/i.test(article?.url || ''));
+
         const articleMatchesBlockedWords = (article, blockedWords) => {
             if (!blockedWords?.length) return false;
 
@@ -1397,6 +1400,7 @@ const preferenceGroups = [
     ['savedOrder','Sorter Les senere','new',{new:'Nyeste først',old:'Eldste først',source:'Etter kilde',title:'Etter tittel'}],
     ['group','Slå sammen lignende saker',true,null,'Når du leser en gruppe, blir alle sakene i gruppen merket som lest.'],
     ['search','Søk i','all',{all:'Alt innhold',title:'Bare titler',source:'Bare kilder',author:'Bare forfattere'}],
+    ['hideShorts','Skjul YouTube Shorts',true],
     ['photos','Vis bilder i artikkellisten',true],
     ['summary','Vis ingress i kompakt- og rutevisning',true],
     ['dates','Tidspunkt i listen','relative',{relative:'Relativ tid',absolute:'Dato og klokkeslett',date:'Bare dato',none:'Skjul'}],
@@ -1666,6 +1670,7 @@ function resumeFilter(folders){
 
         function AkkarApp() {
             const [prefs,setPrefs]=useState(loadPreferences);
+            const hideShorts=prefs.hideShorts !== false;
             const prefRef=useRef(prefs);
             prefRef.current=prefs;
             const progressRef=useRef(null);
@@ -2366,6 +2371,8 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     ...defaultStreamSettings,
                     ...globalStreamSettings
                 };
+            const hideShortsRef=useRef(hideShorts);
+            hideShortsRef.current=hideShorts;
             const activeStreamSettingsRef = useRef(activeStreamSettings);
             activeStreamSettingsRef.current = activeStreamSettings;
 
@@ -2885,7 +2892,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     if (!key) return a;
                     const previous=saved.get(key), state=history.get(key);
                     const url=previous?.url || state?.url || a.url;
-                    const matched={...a,url,id:previous?.id || stableArticleId(a.feedId,url),
+                    const matched={...a,url,youtubeShort:isYouTubeShort(a)||isYouTubeShort(previous),id:previous?.id || stableArticleId(a.feedId,url),
                         read:previous?.read ?? state?.read ?? a.read};
                     saved.set(key,matched);
                     return matched;
@@ -2999,6 +3006,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
             };
 
             const isArticleVisibleInActiveStream = (article) => {
+                if (hideShortsRef.current && isYouTubeShort(article)) return false;
                 if (!article) return false;
                 const settings = activeStreamSettingsRef.current || {};
 
@@ -3525,6 +3533,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                         if (art.feedId !== activeFilter.id) return false;
                     }
 
+                    if (hideShorts && isYouTubeShort(art)) return false;
                     if (activeStreamSettings.hideRead && art.read && !recentlyReadIds.has(art.id)) return false;
 
                     if (activeStreamSettings.requireImage) {
@@ -3579,7 +3588,7 @@ const [focusedArticleIndex, setFocusedArticleIndex] = useState(-1);
                     const dateB = new Date(b.pubDate).getTime() || 0;
                     return dateB - dateA;
                 });
-            }, [prefs.search,articles, activeFilter.type, activeFilter.id, activeStreamSettings.hideRead, activeStreamSettings.requireImage, folders, blockedWords, searchQuery, recentlyReadIds]);
+            }, [prefs.search,articles, activeFilter.type, activeFilter.id, activeStreamSettings.hideRead, activeStreamSettings.requireImage, folders, blockedWords, searchQuery, recentlyReadIds, hideShorts]);
 
             const displayedArticles = useMemo(
                 () => sortStories(prefs.group?groupSimilarStories(filteredArticles):filteredArticles,prefs.order),
@@ -4068,6 +4077,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 folders.forEach(folder => {
                     (folder.feeds || []).forEach(feed => {
                         const visibleUnread = articles.filter(article =>
+                        !(hideShorts && isYouTubeShort(article)) &&
                             article.feedId === feed.id &&
                             !article.read &&
                             !articleMatchesBlockedWords(article, blockedWords)
@@ -4078,7 +4088,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 });
 
                 return counts;
-            }, [prefs.group,articles, folders, blockedWords]);
+            }, [prefs.group,articles, folders, blockedWords, hideShorts]);
 
             const unreadCountByFolder = useMemo(() => {
                 const counts = new Map();
@@ -4087,6 +4097,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     const feedIds = new Set((folder.feeds || []).map(feed => feed.id));
 
                     const visibleUnread = articles.filter(article =>
+                        !(hideShorts && isYouTubeShort(article)) &&
                         feedIds.has(article.feedId) &&
                         !article.read &&
                         !articleMatchesBlockedWords(article, blockedWords)
@@ -4097,7 +4108,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 });
 
                 return counts;
-            }, [prefs.group,articles, folders, blockedWords]);
+            }, [prefs.group,articles, folders, blockedWords, hideShorts]);
 
             const getUnreadCount = (feedId) =>
                 unreadCountByFeed.get(feedId) || 0;
@@ -4723,7 +4734,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
 
                 // Bare artikler som faktisk endres fra ulest -> lest lagres for Angre.
                 const changedArticles = (prefs.bulk==='visible'?filteredArticles:getCurrentStreamArticles())
-                    .filter(article => !article.read);
+                    .filter(article => !article.read && !(hideShorts && isYouTubeShort(article)));
                 if(changedArticles.length && prefs.confirm && !window.confirm('Merke '+changedArticles.length+' uleste artikler som lest'+(prefs.bulk==='visible'?' i den filtrerte listen?':' i hele strømmen, inkludert skjulte artikler?')))return;
                 const changedIds = changedArticles.map(article => article.id);
 
@@ -4755,6 +4766,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                 if(!prefs.next)return;
                 const query = searchQuery.trim().toLocaleLowerCase('nb-NO');
                 const articleVisibleInStream = (art, settings) => {
+                    if (hideShorts && isYouTubeShort(art)) return false;
                     if (art.read || changedIdSet.has(art.id)) return false;
 
                     if (settings.requireImage) {
@@ -6445,6 +6457,10 @@ h1{font-size:20px;margin:0 0 4px}.sub{font-size:12px;color:var(--muted)}
                     ? new Set((folders.find(f => f.id === activeFilter.id)?.feeds || []).map(f => f.id))
                     : new Set([activeFilter.id]);
                 let candidates = articles.filter(a => feedIds.has(a.feedId));
+                if (hideShorts && candidates.length) {
+                    candidates = candidates.filter(a => !isYouTubeShort(a));
+                    if (!candidates.length) return {title:'Ingen synlige videoer',detail:'YouTube Shorts er skjult i innstillingene.'};
+                }
                 if (!candidates.length) return {title:'Ingen artikler', detail: activeFilter.type === 'folder' ? 'Denne mappen har ingen artikler ennå.' : 'Denne strømmen har ingen artikler ennå.'};
 
                 if (activeStreamSettings.hideRead) {
